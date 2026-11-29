@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Mems 控制台 · 原型</title>
+  <style>
+    html { color-scheme: light dark; }
+    body { margin: 0; padding: 24px; background: light-dark(#ecebe6, #111310); }
+    #mems-console { max-width: 1440px; margin: 0 auto; }
+    @media (max-width: 620px) { body { padding: 0; } }
+  </style>
+</head>
+<body>
+<div id="mems-console">
+  <style>
+    #mems-console { --bg:light-dark(#f4f3ef,#151715); --surface:light-dark(#fffefa,#1d201e); --surface2:light-dark(#f8f6f1,#242825); --ink:light-dark(#252925,#e9e9e2); --muted:light-dark(#737970,#a0a69e); --line:light-dark(#e7e4dc,#343a35); --accent:light-dark(#b45c37,#e2946d); --green:light-dark(#387c5b,#7bc89a); --blue:light-dark(#527991,#8ab9d3); --purple:light-dark(#7b6a9c,#b8a5df); color:var(--ink); background:var(--bg); font:400 14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif; border-radius:16px; overflow:hidden; width:100%; }
+    #mems-console * { box-sizing:border-box; }
+    #mems-console button,#mems-console input { font:inherit;color:inherit; }
+    #mems-console .app { display:grid;grid-template-columns:205px minmax(0,1fr);min-height:820px; }
+    #mems-console .sidebar { background:light-dark(#242925,#1b1f1c);color:#eeeee7;padding:22px 14px;display:flex;flex-direction:column;gap:27px; }
+    #mems-console .brand { display:flex;align-items:center;gap:10px;padding:0 8px; }
+    #mems-console .brand-mark { width:32px;height:32px;border-radius:10px;background:#b45c37;color:#fffefa;display:grid;place-items:center;font-weight:500; }
+    #mems-console .brand-name { font-size:15px;font-weight:500; }.brand-caption { color:#aeb4ab;font-size:11px; }
+    #mems-console .side-label { color:#929a91;text-transform:uppercase;letter-spacing:.1em;font-size:10px;padding:0 10px;margin-bottom:7px; }
+    #mems-console .side-nav { display:grid;gap:4px; }
+    #mems-console .side-nav button { border:0;background:transparent;color:#c6cbc3;text-align:left;padding:10px;border-radius:8px;display:flex;align-items:center;gap:11px;cursor:pointer; }
+    #mems-console .side-nav button.active { background:#353b36;color:#fffefa; }
+    #mems-console .glyph { width:18px;height:18px;border:1px solid #737b72;border-radius:5px;display:grid;place-items:center;font-size:9px; }
+    #mems-console .side-bottom { margin-top:auto;border-top:1px solid #3b413c;padding:16px 9px 0;color:#b5bbb3;font-size:12px; }
+    #mems-console .service { display:flex;align-items:center;gap:8px;margin-bottom:6px; }.dot { width:7px;height:7px;border-radius:50%;background:#85c69b;display:inline-block; }.side-meta { color:#919a90;font-size:11px; }
+    #mems-console .main { min-width:0;padding:24px 27px 26px; }
+    #mems-console .topbar { display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:25px; }
+    #mems-console .crumb { color:var(--muted);font-size:12px; }.crumb b { color:var(--ink);font-weight:500; }
+    #mems-console .top-actions { display:flex;align-items:center;gap:12px; }.scope { border:1px solid var(--line);background:var(--surface);padding:7px 10px;border-radius:8px;font-size:12px; }.live { display:flex;align-items:center;gap:7px;color:var(--green);font-size:12px;white-space:nowrap; }
+    #mems-console .heading { display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:18px; }
+    #mems-console h1 { font-size:24px;line-height:1.2;letter-spacing:-.025em;font-weight:500;margin:0; }.subhead { color:var(--muted);margin-top:5px;font-size:13px; }.demo { border:1px solid var(--line);background:var(--surface);color:var(--muted);border-radius:999px;padding:5px 9px;font-size:11px;white-space:nowrap; }
+    #mems-console .stats { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:11px;margin-bottom:14px; }
+    #mems-console .stat,#mems-console .section { background:var(--surface);border:1px solid var(--line);border-radius:12px; }
+    #mems-console .stat { padding:13px 15px;min-width:0; }.stat-label { color:var(--muted);font-size:12px;display:flex;justify-content:space-between; }.stat-value { font-size:23px;font-weight:500;letter-spacing:-.03em;margin-top:8px; }.stat-note { color:var(--muted);font-size:11px;margin-top:2px; }.good { color:var(--green); }
+    #mems-console .section { padding:15px;margin-bottom:13px; }.section-head { display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px; }#mems-console h2 { margin:0;font-weight:500;font-size:14px; }.section-note { color:var(--muted);font-size:11px;margin-top:3px; }.action { border:0;background:transparent;color:var(--accent);padding:5px 0;font-size:12px;cursor:pointer;white-space:nowrap; }
+    #mems-console .pipeline { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px; }
+    #mems-console .stage { min-width:0;padding:11px;border-radius:9px;background:var(--surface2);border:1px solid var(--line);position:relative; }.stage:not(:last-child)::after { content:"";position:absolute;top:30px;right:-15px;width:11px;border-top:1px solid var(--line); }
+    #mems-console .stage-title { display:flex;align-items:center;gap:7px;font-weight:500;font-size:12px; }.stage-mark { width:8px;height:8px;border-radius:3px;background:var(--accent); }.stage:nth-child(2) .stage-mark { background:var(--blue); }.stage:nth-child(3) .stage-mark { background:var(--purple); }.stage:nth-child(4) .stage-mark { background:var(--green); }.layer { margin-left:auto;font-size:9px;color:var(--muted);border:1px solid var(--line);padding:2px 4px;border-radius:4px;white-space:nowrap; }
+    #mems-console .stage-count { font-size:21px;letter-spacing:-.03em;margin-top:13px;font-weight:500; }.stage-desc { color:var(--muted);font-size:10px;margin-top:1px;min-height:15px; }.stage-foot { display:flex;justify-content:space-between;gap:5px;margin-top:11px;font-size:10px;color:var(--muted); }.stage-foot strong { font-weight:500;color:var(--ink); }
+    #mems-console .flow-strip { display:flex;align-items:center;gap:8px;margin-top:12px;color:var(--muted);font-size:10px; }.flow-line { height:3px;background:var(--line);flex:1;border-radius:5px;overflow:hidden; }.flow-line span { display:block;height:100%;background:var(--accent);border-radius:5px; }
+    #mems-console .lower { display:grid;grid-template-columns:minmax(0,1.1fr) minmax(270px,.9fr);gap:13px;align-items:start; }
+    #mems-console .queue-row { display:grid;grid-template-columns:minmax(100px,1fr) 40px minmax(80px,.8fr);align-items:center;gap:9px;padding:9px 0;border-top:1px solid var(--line);font-size:11px; }.queue-name { display:flex;align-items:center;gap:8px; }.queue-icon { width:22px;height:22px;border-radius:7px;background:var(--surface2);display:grid;place-items:center;color:var(--muted); }.queue-count { font-variant-numeric:tabular-nums;font-weight:500; }.queue-state { color:var(--muted);font-size:10px;text-align:right; }
+    #mems-console .event-row { display:grid;grid-template-columns:43px 9px minmax(0,1fr);gap:8px;align-items:start;padding:8px 0;border-top:1px solid var(--line);font-size:10px; }.event-time { color:var(--muted);font-variant-numeric:tabular-nums; }.event-pin { width:7px;height:7px;margin-top:4px;border-radius:50%;background:var(--blue); }.event-pin.warn { background:#ce9f42; }.event-pin.ok { background:var(--green); }.event-detail { color:var(--muted);margin-top:2px; }
+    #mems-console .agent-layout { display:grid;grid-template-columns:minmax(175px,.7fr) minmax(0,1.3fr);gap:17px; }.agent-search { width:100%;border:1px solid var(--line);background:var(--bg);border-radius:7px;padding:8px 9px;font-size:11px;margin-bottom:7px; }.agent-list { display:grid;gap:3px;max-height:180px;overflow:auto; }.agent-item { width:100%;text-align:left;background:transparent;border:0;border-radius:8px;padding:7px;display:flex;align-items:center;gap:8px;cursor:pointer; }.agent-item[aria-pressed="true"] { background:var(--surface2); }.avatar { width:28px;height:28px;border-radius:9px;background:light-dark(#eee5dc,#44362e);color:var(--accent);display:grid;place-items:center;font-size:11px;font-weight:500;flex:none; }.agent-name { font-size:11px;font-weight:500; }.agent-meta { font-size:10px;color:var(--muted);margin-top:1px; }.profile { border-left:1px solid var(--line);padding-left:17px;min-width:0; }.profile-head { display:flex;justify-content:space-between;gap:10px;align-items:flex-start;margin-bottom:10px; }.profile-title { font-size:14px;font-weight:500; }.profile-sub { color:var(--muted);font-size:10px;margin-top:3px; }.tags { display:flex;flex-wrap:wrap;gap:5px;margin-bottom:10px; }.tag { color:var(--muted);background:var(--surface2);border-radius:5px;padding:4px 6px;font-size:9px; }.profile-block { border-top:1px solid var(--line);padding-top:8px;margin-top:8px; }.profile-label { font-size:9px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:5px; }.profile-text,.facts { font-size:10px;line-height:1.55; }.facts { display:grid;gap:4px; }.fact { display:flex;gap:7px;align-items:flex-start; }.fact::before { content:"";width:5px;height:5px;border-radius:50%;background:var(--purple);margin-top:5px;flex:none; }
+    #mems-console .footnote { display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:9px;padding:1px 3px; }
+    @media(max-width:820px) { #mems-console .app {grid-template-columns:58px minmax(0,1fr);} #mems-console .sidebar {padding:18px 7px;} #mems-console .brand {justify-content:center;padding:0;} #mems-console .brand-copy,#mems-console .side-label,#mems-console .side-nav button span:not(.glyph),#mems-console .side-bottom {display:none;} #mems-console .side-nav button {justify-content:center;padding:10px 4px;} #mems-console .main {padding:20px 15px;} }
+    @media(max-width:620px) { #mems-console .app {grid-template-columns:1fr;min-height:0;} #mems-console .sidebar {padding:9px 12px;flex-direction:row;align-items:center;gap:10px;} #mems-console .brand {justify-content:flex-start;} #mems-console .brand-copy {display:block;} #mems-console .side-nav {display:flex;overflow:auto;} #mems-console .side-nav button {padding:7px;} #mems-console .side-nav button span:not(.glyph),#mems-console .side-bottom {display:none;} #mems-console .main {padding:16px 12px;} #mems-console .topbar {margin-bottom:18px;} #mems-console .scope {display:none;} #mems-console h1 {font-size:21px;} #mems-console .stats {gap:6px;} #mems-console .stat {padding:10px 8px;} #mems-console .stat-value {font-size:18px;} #mems-console .pipeline {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;} #mems-console .stage::after {display:none;} #mems-console .lower,#mems-console .agent-layout {grid-template-columns:1fr;} #mems-console .profile {border-left:0;border-top:1px solid var(--line);padding:12px 0 0;} #mems-console .agent-list {grid-template-columns:repeat(2,minmax(0,1fr));max-height:none;} #mems-console .footnote {flex-direction:column;} }
+    @media(max-width:380px) { #mems-console .stats {grid-template-columns:1fr;} #mems-console .agent-list {grid-template-columns:1fr;} }
+    #mems-console .page-view[hidden] { display:none; }
+    #mems-console .page-view { min-width:0; }
+    #mems-console .view-intro { margin:0 0 13px;color:var(--muted);font-size:12px; }
+    #mems-console .table-wrap { overflow:auto; }
+    #mems-console .data-table { width:100%;border-collapse:collapse;font-size:11px; }
+    #mems-console .data-table th { color:var(--muted);font-weight:400;text-align:left;padding:8px;border-bottom:1px solid var(--line);white-space:nowrap; }
+    #mems-console .data-table td { padding:10px 8px;border-bottom:1px solid var(--line);white-space:nowrap; }
+    #mems-console .data-table tr:last-child td { border-bottom:0; }
+    #mems-console .status-pill { display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 8px;background:var(--surface2);font-size:10px;color:var(--green);white-space:nowrap; }
+    #mems-console .status-pill.warn { color:#b17c26; }
+    #mems-console .status-pill.neutral { color:var(--muted); }
+    #mems-console .status-pill .dot { width:6px;height:6px; }
+    #mems-console .split-grid { display:grid;grid-template-columns:minmax(0,1.2fr) minmax(250px,.8fr);gap:13px;align-items:start; }
+    #mems-console .health-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px; }
+    #mems-console .health-item { border:1px solid var(--line);border-radius:9px;padding:12px;background:var(--surface2); }
+    #mems-console .health-name { display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;font-weight:500; }
+    #mems-console .health-value { font-size:17px;font-weight:500;margin-top:10px; }
+    #mems-console .health-note { color:var(--muted);font-size:10px;margin-top:3px; }
+    #mems-console .kv-list { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 18px; }
+    #mems-console .kv { border-bottom:1px solid var(--line);padding:0 0 8px; }
+    #mems-console .kv-label { color:var(--muted);font-size:10px; }
+    #mems-console .kv-value { font-size:12px;margin-top:4px; }
+    #mems-console .progress-track { height:5px;background:var(--line);border-radius:999px;overflow:hidden;margin-top:8px; }
+    #mems-console .progress-track span { display:block;height:100%;background:var(--accent);border-radius:999px; }
+    #mems-console .filter-row { display:flex;flex-wrap:wrap;align-items:end;gap:9px;margin-bottom:12px; }
+    #mems-console .field { display:grid;gap:4px;min-width:120px;flex:1; }
+    #mems-console .field label { color:var(--muted);font-size:10px; }
+    #mems-console .field input,#mems-console .field select { width:100%;border:1px solid var(--line);background:var(--bg);border-radius:7px;padding:7px 8px;font-size:11px; }
+    #mems-console .primary-action { border:0;border-radius:7px;background:var(--accent);color:white;padding:8px 12px;font-size:11px;cursor:pointer;white-space:nowrap; }
+    #mems-console .notice { min-height:16px;color:var(--green);font-size:10px;margin-top:8px; }
+    #mems-console .batch-list { display:grid; }
+    #mems-console .batch-row { display:grid;grid-template-columns:minmax(90px,.8fr) minmax(110px,1.1fr) 70px 90px;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line);font-size:11px; }
+    #mems-console .batch-row span:nth-child(2),#mems-console .batch-row span:nth-child(4) { color:var(--muted); }
+    #mems-console .trace-list { display:grid;gap:0; }
+    #mems-console .trace-step { display:grid;grid-template-columns:18px minmax(0,1fr);gap:9px;position:relative;padding:0 0 15px; }
+    #mems-console .trace-step:not(:last-child)::before { content:"";position:absolute;left:6px;top:13px;bottom:0;border-left:1px solid var(--line); }
+    #mems-console .trace-dot { width:13px;height:13px;border-radius:50%;background:var(--green);position:relative; }
+    #mems-console .trace-step.pending .trace-dot { background:var(--surface2);border:1px solid var(--line); }
+    #mems-console .trace-label { font-size:11px;font-weight:500; }.trace-detail { color:var(--muted);font-size:10px;margin-top:2px; }
+    @media(max-width:700px) { #mems-console .split-grid {grid-template-columns:1fr;} #mems-console .health-grid {grid-template-columns:repeat(2,minmax(0,1fr));} #mems-console .batch-row {grid-template-columns:1fr 1fr;} }
+    @media(max-width:420px) { #mems-console .health-grid {grid-template-columns:1fr;} #mems-console .kv-list {grid-template-columns:1fr;} }
+  </style>
+  <div class="app">
+    <aside class="sidebar" aria-label="主导航">
+      <div class="brand"><div class="brand-mark">M</div><div class="brand-copy"><div class="brand-name">Mems 控制台</div><div class="brand-caption">记忆管理与运行观测</div></div></div>
+      <div><div class="side-label">工作台</div><nav class="side-nav"><button class="active" type="button" data-view-target="overview" aria-current="page"><span class="glyph">◫</span><span>系统总览</span></button><button type="button" data-view-target="profiles"><span class="glyph">◎</span><span>Agent 画像</span></button><button type="button" data-view-target="pipeline"><span class="glyph">⇄</span><span>记忆流水线</span></button><button type="button" data-view-target="archive"><span class="glyph">≋</span><span>归档观测</span></button></nav></div>
+      <div><div class="side-label">系统</div><nav class="side-nav"><button type="button" data-view-target="services"><span class="glyph">◉</span><span>服务状态</span></button></nav></div>
+      <div class="side-bottom"><div class="service"><span class="dot"></span>内部运维环境</div><div class="side-meta">API · Worker · PostgreSQL</div></div>
+    </aside>
+    <main class="main">
+      <div class="topbar"><div class="crumb">Workspace&nbsp; / &nbsp;<b>Mems 控制台</b></div><div class="top-actions"><div class="scope">组织 acme · 内部运维</div><div class="live"><span class="dot"></span>演示状态</div></div></div>
+      <div class="heading"><div><h1 id="page-title">系统总览</h1><div class="subhead" id="page-subtitle">从热缓存到长期档案，追踪每条记忆的流动与沉淀。</div></div><div class="demo">演示数据</div></div>
+      <div class="page-view" id="view-overview">
+      <section class="stats" aria-label="关键运行指标"><div class="stat"><div class="stat-label"><span>今日记忆写入</span><span>↗</span></div><div class="stat-value">1,284</div><div class="stat-note"><span class="good">+12.8%</span> 较昨日</div></div><div class="stat"><div class="stat-label"><span>待处理 Outbox</span><span>队列</span></div><div class="stat-value">37</div><div class="stat-note">最老事件等待 <span class="good">42 秒</span></div></div><div class="stat"><div class="stat-label"><span>近 24 小时归档</span><span>L3</span></div><div class="stat-value">96.4%</div><div class="stat-note">53 / 55 批次完成</div></div></section>
+      <section class="section" aria-label="记忆四层流水线"><div class="section-head"><div><h2>记忆流水线</h2><div class="section-note">四层冷热解耦 · 当前积压与处理状态</div></div><button class="action" type="button" data-go-view="pipeline">查看流水线 →</button></div><div class="pipeline"><div class="stage"><div class="stage-title"><span class="stage-mark"></span>L0 热缓存<span class="layer">Redis</span></div><div class="stage-count">46</div><div class="stage-desc">活跃会话快照</div><div class="stage-foot"><span>TTL 正常</span><strong>在线</strong></div></div><div class="stage"><div class="stage-title"><span class="stage-mark"></span>L1 记忆账本<span class="layer">SQL + Qdrant</span></div><div class="stage-count">12.4k</div><div class="stage-desc">情景记忆 · 向量副本</div><div class="stage-foot"><span>同步待办</span><strong>14 条</strong></div></div><div class="stage"><div class="stage-title"><span class="stage-mark"></span>L2 知识层<span class="layer">蒸馏</span></div><div class="stage-count">3.1k</div><div class="stage-desc">画像 · 事实 · 事件 · 摘要</div><div class="stage-foot"><span>蒸馏任务</span><strong>运行中</strong></div></div><div class="stage"><div class="stage-title"><span class="stage-mark"></span>L3 长期档案<span class="layer">JSONL</span></div><div class="stage-count">842</div><div class="stage-desc">可追溯、可再蒸馏</div><div class="stage-foot"><span>最近归档</span><strong>03:00</strong></div></div></div><div class="flow-strip"><span>写入</span><div class="flow-line"><span style="width:62%"></span></div><span>向量同步</span><div class="flow-line"><span style="width:42%"></span></div><span>蒸馏 / 归档</span></div></section>
+      <div class="lower"><section class="section"><div class="section-head"><div><h2>后台任务</h2><div class="section-note">Outbox worker 消费状态</div></div><button class="action" type="button" data-go-view="pipeline">全部任务 →</button></div><div class="queue-row"><div class="queue-name"><span class="queue-icon">↗</span>向量同步</div><span class="queue-count">14</span><span class="queue-state"><span class="good">消费中</span> · 1 个 worker</span></div><div class="queue-row"><div class="queue-name"><span class="queue-icon">✳</span>定向蒸馏</div><span class="queue-count">8</span><span class="queue-state"><span class="good">消费中</span> · 2 个 agent</span></div><div class="queue-row"><div class="queue-name"><span class="queue-icon">▤</span>归档任务</div><span class="queue-count">2</span><span class="queue-state">待处理</span></div><div class="queue-row"><div class="queue-name"><span class="queue-icon">↻</span>失败重试</div><span class="queue-count">0</span><span class="queue-state"><span class="good">无死信</span></span></div></section><section class="section"><div class="section-head"><div><h2>最近动态</h2><div class="section-note">流水线事件</div></div><button class="action" type="button" data-go-view="pipeline">事件日志 →</button></div><div class="event-row"><span class="event-time">14:32:08</span><span class="event-pin ok"></span><div><div>向量副本同步完成</div><div class="event-detail">agent-support · L1 记忆 #8421</div></div></div><div class="event-row"><span class="event-time">14:31:52</span><span class="event-pin"></span><div><div>高价值记忆进入定向蒸馏</div><div class="event-detail">agent-research · importance 0.91</div></div></div><div class="event-row"><span class="event-time">14:30:19</span><span class="event-pin warn"></span><div><div>归档批次等待重试</div><div class="event-detail">agent-sales · 第 2 次尝试</div></div></div></section></div>
+      <section class="section"><div class="section-head"><div><h2>Agent 画像速览</h2><div class="section-note">选择 Agent，查看已沉淀的 L2 摘要与来源 ID</div></div><button class="action" type="button" data-go-view="profiles">打开画像中心 →</button></div><div class="agent-layout"><div><input class="agent-search" type="search" aria-label="搜索 Agent" placeholder="搜索 Agent…"><div class="agent-list" role="listbox" aria-label="Agent 列表"><button class="agent-item" type="button" role="option" aria-pressed="true" data-agent="support"><span class="avatar">S</span><span><span class="agent-name">agent-support</span><span class="agent-meta">摘要 8 · 来源 42</span></span></button><button class="agent-item" type="button" role="option" aria-pressed="false" data-agent="research"><span class="avatar">R</span><span><span class="agent-name">agent-research</span><span class="agent-meta">摘要 5 · 来源 67</span></span></button><button class="agent-item" type="button" role="option" aria-pressed="false" data-agent="sales"><span class="avatar">A</span><span><span class="agent-name">agent-sales</span><span class="agent-meta">摘要 6 · 来源 31</span></span></button></div></div><div class="profile" aria-live="polite"><div class="profile-head"><div><div class="profile-title" data-profile="name">agent-support</div><div class="profile-sub" data-profile="scope">组织: acme · user: u-2048 · session 可选溯源</div></div><button class="action" type="button" data-go-view="profiles">查看完整画像 ↗</button></div><div class="tags"><span class="tag">默认分区</span><span class="tag">最近蒸馏 14:31</span><span class="tag">L2 版本 v3</span></div><div class="profile-block"><div class="profile-label">画像摘要</div><div class="profile-text" data-profile="summary">偏好简洁、可执行的答复；涉及排障时希望先给结论，再附复现步骤与证据。</div></div><div class="profile-block"><div class="profile-label">来源 L1 ID</div><div class="facts" data-profile="sources"><div class="fact">L1 #8421</div><div class="fact">L1 #8360</div></div></div></div></div></section>
+      </div>
+      <div class="page-view" id="view-profiles" hidden>
+        <div class="view-intro">按 Agent 查看 L2 画像摘要和来源 ID。当前内容为静态演示数据，默认不展开 L1 原文。</div>
+        <section class="section">
+          <div class="section-head"><div><h2>Agent 画像中心</h2><div class="section-note">支持 identity 与 namespace 范围内的精确查看</div></div><span class="status-pill neutral">3 个演示 Agent</span></div>
+          <div class="agent-layout">
+            <div><input class="agent-search" id="profile-search" type="search" aria-label="搜索 Agent 画像" placeholder="按 Agent 名称搜索…"><div class="agent-list" role="listbox" aria-label="Agent 画像列表">
+              <button class="agent-item" type="button" role="option" aria-pressed="true" data-profile-agent="support"><span class="avatar">S</span><span><span class="agent-name">agent-support</span><span class="agent-meta">摘要 8 · 来源 42</span></span></button>
+              <button class="agent-item" type="button" role="option" aria-pressed="false" data-profile-agent="research"><span class="avatar">R</span><span><span class="agent-name">agent-research</span><span class="agent-meta">摘要 5 · 来源 67</span></span></button>
+              <button class="agent-item" type="button" role="option" aria-pressed="false" data-profile-agent="sales"><span class="avatar">A</span><span><span class="agent-name">agent-sales</span><span class="agent-meta">摘要 6 · 来源 31</span></span></button>
+            </div></div>
+            <div class="profile" aria-live="polite">
+              <div class="profile-head"><div><div class="profile-title" data-profile-detail="name">agent-support</div><div class="profile-sub" data-profile-detail="scope">组织: acme · user: u-2048 · 默认分区</div></div><span class="status-pill">L2 当前版本</span></div>
+              <div class="tags"><span class="tag" data-profile-detail="summaryCount">摘要 8 条</span><span class="tag" data-profile-detail="sourceCount">来源 42 条</span><span class="tag" data-profile-detail="version">L2 版本 v3</span></div>
+              <div class="profile-block"><div class="profile-label">画像摘要</div><div class="profile-text" data-profile-detail="summary">偏好简洁、可执行的答复；涉及排障时希望先给结论，再附复现步骤与证据。</div></div>
+              <div class="profile-block"><div class="profile-label">来源 L1 ID</div><div class="facts" data-profile-detail="sources"><div class="fact">L1 #8421</div><div class="fact">L1 #8360</div></div></div>
+              <div class="profile-block"><div class="profile-label">最近更新</div><div class="profile-text" data-profile-detail="updatedAt">2026-11-28 14:31</div></div>
+            </div>
+          </div>
+        </section>
+      </div>
+      <div class="page-view" id="view-pipeline" hidden>
+        <div class="view-intro">查看 L0–L3 各层当前状态，并沿 Outbox 事件追踪单条记忆的处理过程。</div>
+        <div class="stats"><div class="stat"><div class="stat-label"><span>L1 待向量同步</span><span>L1</span></div><div class="stat-value">14</div><div class="stat-note">最老等待 42 秒</div></div><div class="stat"><div class="stat-label"><span>蒸馏队列</span><span>L2</span></div><div class="stat-value">8</div><div class="stat-note">2 个 Agent 正在处理</div></div><div class="stat"><div class="stat-label"><span>待归档任务</span><span>L3</span></div><div class="stat-value">2</div><div class="stat-note">下次计划 03:00</div></div></div>
+        <section class="section" aria-label="四层记忆流水线"><div class="section-head"><div><h2>四层处理状态</h2><div class="section-note">一次写入经过持久化、向量同步、蒸馏与归档</div></div><span class="status-pill">worker 正常</span></div><div class="pipeline"><div class="stage"><div class="stage-title"><span class="stage-mark"></span>L0 热缓存<span class="layer">Redis</span></div><div class="stage-count">46</div><div class="stage-desc">活跃会话快照</div><div class="stage-foot"><span>缓存写入</span><strong>在线</strong></div></div><div class="stage"><div class="stage-title"><span class="stage-mark"></span>L1 记忆账本<span class="layer">SQL + Qdrant</span></div><div class="stage-count">12.4k</div><div class="stage-desc">情景记忆与向量副本</div><div class="stage-foot"><span>待同步</span><strong>14 条</strong></div></div><div class="stage"><div class="stage-title"><span class="stage-mark"></span>L2 知识层<span class="layer">蒸馏</span></div><div class="stage-count">3.1k</div><div class="stage-desc">画像 · 事实 · 事件 · 摘要</div><div class="stage-foot"><span>进行中</span><strong>8 项</strong></div></div><div class="stage"><div class="stage-title"><span class="stage-mark"></span>L3 长期档案<span class="layer">JSONL</span></div><div class="stage-count">842</div><div class="stage-desc">可追溯、可再蒸馏</div><div class="stage-foot"><span>待处理</span><strong>2 批</strong></div></div></div><div class="flow-strip"><span>写入</span><div class="flow-line"><span style="width:62%"></span></div><span>向量同步</span><div class="flow-line"><span style="width:42%"></span></div><span>蒸馏 / 归档</span></div></section>
+        <div class="split-grid"><section class="section"><div class="section-head"><div><h2>最近处理记录</h2><div class="section-note">选择一条记录，查看模拟处理轨迹</div></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>来源</th><th>Agent</th><th>当前步骤</th><th>状态</th><th></th></tr></thead><tbody><tr><td>L1 #8421</td><td>agent-support</td><td>向量同步</td><td><span class="status-pill">已完成</span></td><td><button class="action" type="button" data-trace="8421">追踪</button></td></tr><tr><td>L1 #8418</td><td>agent-research</td><td>定向蒸馏</td><td><span class="status-pill warn">处理中</span></td><td><button class="action" type="button" data-trace="8418">追踪</button></td></tr><tr><td>L1 #8402</td><td>agent-sales</td><td>向量同步</td><td><span class="status-pill warn">等待重试</span></td><td><button class="action" type="button" data-trace="8402">追踪</button></td></tr></tbody></table></div></section>
+          <section class="section"><div class="section-head"><div><h2>处理轨迹</h2><div class="section-note" id="trace-caption">L1 #8421 · agent-support</div></div></div><div class="trace-list" id="trace-list"><div class="trace-step"><span class="trace-dot"></span><div><div class="trace-label">L1 主记录已提交</div><div class="trace-detail">事务提交成功 · 14:32:07</div></div></div><div class="trace-step"><span class="trace-dot"></span><div><div class="trace-label">Outbox 已 claim</div><div class="trace-detail">vector_sync · worker-01</div></div></div><div class="trace-step"><span class="trace-dot"></span><div><div class="trace-label">Qdrant 副本已同步</div><div class="trace-detail">最终一致 · 14:32:08</div></div></div><div class="trace-step pending"><span class="trace-dot"></span><div><div class="trace-label">L2 蒸馏 / L3 归档</div><div class="trace-detail">按阈值与归档计划继续处理</div></div></div></div></section></div>
+      </div>
+      <div class="page-view" id="view-archive" hidden>
+        <div class="view-intro">浏览 JSONL 归档批次与自动处理结果。首期仅支持查看，不提供手动蒸馏或归档操作。</div>
+        <div class="stats"><div class="stat"><div class="stat-label"><span>最近 24 小时归档</span><span>L3</span></div><div class="stat-value">53 / 55</div><div class="stat-note">完成率 96.4%</div></div><div class="stat"><div class="stat-label"><span>待归档批次</span><span>L3</span></div><div class="stat-value">2</div><div class="stat-note">下次计划 03:00</div></div><div class="stat"><div class="stat-label"><span>来源指针完整率</span><span>L1</span></div><div class="stat-value">100%</div><div class="stat-note">最近 7 天归档记录</div></div></div>
+        <div class="split-grid"><section class="section"><div class="section-head"><div><h2>归档批次</h2><div class="section-note">最近写入的 L3 JSONL 批次</div></div><span class="status-pill neutral">只读观测</span></div><div class="batch-list"><div class="batch-row"><strong>batch-20261127-01</strong><span>agent-support · 42 条</span><span><span class="status-pill">完成</span></span><span>今天 03:02</span></div><div class="batch-row"><strong>batch-20261127-02</strong><span>agent-research · 18 条</span><span><span class="status-pill warn">重试中</span></span><span>今天 03:04</span></div><div class="batch-row"><strong>batch-20261126-08</strong><span>agent-sales · 31 条</span><span><span class="status-pill">完成</span></span><span>昨天 03:01</span></div><div class="batch-row"><strong>batch-20261126-07</strong><span>agent-support · 26 条</span><span><span class="status-pill">完成</span></span><span>昨天 03:00</span></div></div></section>
+          <section class="section"><div class="section-head"><div><h2>自动处理观测</h2><div class="section-note">Outbox worker 与自动蒸馏状态</div></div><span class="status-pill">正常</span></div><div class="kv-list"><div class="kv"><div class="kv-label">蒸馏队列</div><div class="kv-value">8 条待处理</div></div><div class="kv"><div class="kv-label">最近自动蒸馏</div><div class="kv-value">14:31 · agent-research</div></div><div class="kv"><div class="kv-label">最近归档重试</div><div class="kv-value">第 2 次 · agent-research</div></div><div class="kv"><div class="kv-label">人工操作</div><div class="kv-value">首期未开放</div></div></div></section></div>
+        <section class="section"><div class="section-head"><div><h2>归档记录</h2><div class="section-note">保留批次、数量、状态和来源指针，不展示服务器路径与原文</div></div></div><div class="table-wrap"><table class="data-table"><thead><tr><th>批次</th><th>Agent</th><th>记录数</th><th>归档时间</th><th>来源指针</th><th>状态</th></tr></thead><tbody><tr><td>batch-20261127-01</td><td>agent-support</td><td>42</td><td>今天 03:02</td><td>L1 ID 完整</td><td><span class="status-pill">完成</span></td></tr><tr><td>batch-20261127-02</td><td>agent-research</td><td>18</td><td>今天 03:04</td><td>L1 ID 完整</td><td><span class="status-pill warn">重试中</span></td></tr><tr><td>batch-20261126-08</td><td>agent-sales</td><td>31</td><td>昨天 03:01</td><td>L1 ID 完整</td><td><span class="status-pill">完成</span></td></tr></tbody></table></div></section>
+      </div>
+      <div class="page-view" id="view-services" hidden>
+        <div class="view-intro">检查 API、数据库、缓存、向量库及后台处理组件。指标均为演示值，实际页面应接入健康检查与运行状态读模型。</div>
+        <section class="section"><div class="section-head"><div><h2>依赖服务</h2><div class="section-note">当前健康状态与最近检查时间</div></div><button class="action" id="refresh-health" type="button">刷新演示状态</button></div><div class="health-grid">
+          <div class="health-item"><div class="health-name">Mems API <span class="status-pill">正常</span></div><div class="health-value">HTTP 200</div><div class="health-note">健康检查通过 · 约 38 ms</div></div>
+          <div class="health-item"><div class="health-name">PostgreSQL <span class="status-pill">正常</span></div><div class="health-value">已连接</div><div class="health-note">SQL 指标可读取</div></div>
+          <div class="health-item"><div class="health-name">Redis · L0 <span class="status-pill">正常</span></div><div class="health-value">已连接</div><div class="health-note">缓存读写可用</div></div>
+          <div class="health-item"><div class="health-name">Qdrant <span class="status-pill">正常</span></div><div class="health-value">已连接</div><div class="health-note">向量集合可访问</div></div>
+          <div class="health-item"><div class="health-name">Outbox Worker <span class="status-pill">运行中</span></div><div class="health-value">1 个实例</div><div class="health-note">租约续期正常 · 无死信</div></div>
+          <div class="health-item"><div class="health-name">Scheduler <span class="status-pill">运行中</span></div><div class="health-value">归档计划已注册</div><div class="health-note">每日 03:00</div></div>
+          <div class="health-item"><div class="health-name">Embedding <span class="status-pill">正常</span></div><div class="health-value">可用</div><div class="health-note">向量生成配置已加载</div></div>
+          <div class="health-item"><div class="health-name">LLM 蒸馏 <span class="status-pill neutral">按配置</span></div><div class="health-value">可选能力</div><div class="health-note">未配置时写入与查询仍可工作</div></div>
+        </div></section>
+        <div class="split-grid"><section class="section"><div class="section-head"><div><h2>运行配置摘要</h2><div class="section-note">仅展示非敏感配置状态</div></div></div><div class="kv-list"><div class="kv"><div class="kv-label">应用环境</div><div class="kv-value">development · 演示</div></div><div class="kv"><div class="kv-label">Outbox worker</div><div class="kv-value">已启用</div></div><div class="kv"><div class="kv-label">请求体上限</div><div class="kv-value">1 MiB</div></div><div class="kv"><div class="kv-label">记忆正文上限</div><div class="kv-value">32,000 字符</div></div></div></section><section class="section"><div class="section-head"><div><h2>检查记录</h2><div class="section-note">服务状态变更与健康检查</div></div></div><div class="event-row"><span class="event-time">14:32:11</span><span class="event-pin ok"></span><div><div>全部基础依赖检查通过</div><div class="event-detail">数据库 · Redis · Qdrant</div></div></div><div class="event-row"><span class="event-time">14:30:00</span><span class="event-pin"></span><div><div>Outbox worker 完成租约续期</div><div class="event-detail">owner: worker-01</div></div></div></section></div>
+      </div>
+      <div class="footnote"><span>原型使用静态演示数据；接入后按授权范围读取状态与画像。</span><span>首期默认不展示记忆原文</span></div>
+    </main>
+  </div>
+  <script>
+    (() => {
+      const root = document.getElementById("mems-console");
+      const pageMeta = {
+        overview: ["系统总览", "从热缓存到长期档案，追踪每条记忆的流动与沉淀。"],
+        profiles: ["Agent 画像", "查看 L2 画像摘要、版本和来源 ID。"],
+        pipeline: ["记忆流水线", "追踪 Outbox 任务和记忆在 L0–L3 之间的处理状态。"],
+        archive: ["归档观测", "查看 L3 归档批次与自动蒸馏观测信息。"],
+        services: ["服务状态", "检查 Mems API、数据服务与后台 worker 的运行状态。"]
+      };
+      const pages = root.querySelectorAll(".page-view");
+      const navButtons = root.querySelectorAll("[data-view-target]");
+      const pageTitle = root.querySelector("#page-title");
+      const pageSubtitle = root.querySelector("#page-subtitle");
+      function showPage(key) {
+        pages.forEach((page) => { page.hidden = page.id !== "view-" + key; });
+        navButtons.forEach((button) => {
+          const active = button.dataset.viewTarget === key;
+          button.classList.toggle("active", active);
+          if (active) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current");
+        });
+        pageTitle.textContent = pageMeta[key][0];
+        pageSubtitle.textContent = pageMeta[key][1];
+      }
+      navButtons.forEach((button) => button.addEventListener("click", () => showPage(button.dataset.viewTarget)));
+      root.querySelectorAll("[data-go-view]").forEach((button) => button.addEventListener("click", () => showPage(button.dataset.goView)));
+
+      const profiles = {
+        support: { name: "agent-support", scope: "组织: acme · user: u-2048 · 默认分区", summary: "偏好简洁、可执行的答复；涉及排障时希望先给结论，再附复现步骤与证据。", sourceIds: ["L1 #8421", "L1 #8360"], summaryCount: 8, sourceCount: 42, version: "L2 版本 v3", updatedAt: "2026-11-28 14:31" },
+        research: { name: "agent-research", scope: "组织: acme · user: u-1190 · namespace: projects/research", summary: "关注论文与原始资料的可追溯性；偏好先比较证据质量，再给出综合判断。", sourceIds: ["L1 #8418", "L1 #8391"], summaryCount: 5, sourceCount: 67, version: "L2 版本 v5", updatedAt: "2026-11-28 14:28" },
+        sales: { name: "agent-sales", scope: "组织: acme · user: u-332 · namespace: accounts/enterprise", summary: "沟通风格直接、重视下一步行动；客户方案需要突出价值、风险和落地节奏。", sourceIds: ["L1 #8402", "L1 #8324"], summaryCount: 6, sourceCount: 31, version: "L2 版本 v2", updatedAt: "2026-11-28 14:12" }
+      };
+      function renderSourceIds(node, sourceIds) {
+        node.replaceChildren(...sourceIds.map((sourceId) => { const item = document.createElement("div"); item.className = "fact"; item.textContent = sourceId; return item; }));
+      }
+      function renderProfile(key) {
+        const record = profiles[key];
+        root.querySelectorAll("[data-profile-detail]").forEach((node) => {
+          const field = node.dataset.profileDetail;
+          if (field === "sources") renderSourceIds(node, record.sourceIds);
+          else if (field === "summaryCount") node.textContent = "摘要 " + record.summaryCount + " 条";
+          else if (field === "sourceCount") node.textContent = "来源 " + record.sourceCount + " 条";
+          else if (field === "version") node.textContent = record.version;
+          else if (record[field]) node.textContent = record[field];
+        });
+        root.querySelectorAll("[data-profile-agent]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.profileAgent === key)));
+      }
+      root.querySelectorAll("[data-profile-agent]").forEach((button) => button.addEventListener("click", () => renderProfile(button.dataset.profileAgent)));
+      const profileSearch = root.querySelector("#profile-search");
+      profileSearch.addEventListener("input", () => {
+        const query = profileSearch.value.trim().toLowerCase();
+        root.querySelectorAll("[data-profile-agent]").forEach((button) => { button.hidden = !button.textContent.toLowerCase().includes(query); });
+      });
+      root.querySelectorAll(".agent-item[data-agent]").forEach((button) => button.addEventListener("click", () => {
+        const record = profiles[button.dataset.agent];
+        root.querySelectorAll(".agent-item[data-agent]").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+        root.querySelector('[data-profile="name"]').textContent = record.name;
+        root.querySelector('[data-profile="scope"]').textContent = record.scope;
+        root.querySelector('[data-profile="summary"]').textContent = record.summary;
+        renderSourceIds(root.querySelector('[data-profile="sources"]'), record.sourceIds);
+      }));
+      const overviewSearch = root.querySelector(".agent-search:not(#profile-search)");
+      overviewSearch.addEventListener("input", () => {
+        const query = overviewSearch.value.trim().toLowerCase();
+        root.querySelectorAll(".agent-item[data-agent]").forEach((button) => { button.hidden = !button.textContent.toLowerCase().includes(query); });
+      });
+
+      const traceCopy = {
+        "8421": ["L1 #8421 · agent-support", ["L1 主记录已提交 · 14:32:07", "Outbox 已 claim · vector_sync / worker-01", "Qdrant 副本已同步 · 14:32:08", "L2 蒸馏 / L3 归档 · 按计划继续"]],
+        "8418": ["L1 #8418 · agent-research", ["L1 主记录已提交 · 14:31:44", "Outbox 已 claim · distill_agent / worker-01", "结构化提取处理中 · 预计稍后完成", "提交后更新 L2 版本与来源指针"]],
+        "8402": ["L1 #8402 · agent-sales", ["L1 主记录已提交 · 14:28:10", "向量同步暂时失败 · 第 2 次尝试", "事件退避后重新进入 pending", "超过最大尝试次数后进入死信"]]
+      };
+      root.querySelectorAll("[data-trace]").forEach((button) => button.addEventListener("click", () => {
+        const detail = traceCopy[button.dataset.trace];
+        root.querySelector("#trace-caption").textContent = detail[0];
+        root.querySelector("#trace-list").replaceChildren(...detail[1].map((text, index) => {
+          const step = document.createElement("div"); step.className = "trace-step" + (index === 3 ? " pending" : "");
+          const dot = document.createElement("span"); dot.className = "trace-dot";
+          const copy = document.createElement("div"); const label = document.createElement("div"); label.className = "trace-label"; label.textContent = text.split(" · ")[0];
+          const extra = document.createElement("div"); extra.className = "trace-detail"; extra.textContent = text.includes(" · ") ? text.split(" · ").slice(1).join(" · ") : "演示轨迹";
+          copy.append(label, extra); step.append(dot, copy); return step;
+        }));
+      }));
+      root.querySelector("#refresh-health").addEventListener("click", () => {
+        root.querySelector("#refresh-health").textContent = "演示状态已刷新";
+      });
+    })();
+  </script>
+</div>
+
+</body>
+</html>

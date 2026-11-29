@@ -1,7 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     APP_ENV: Literal["development", "test", "production"] = "development"
     APP_HOST: str = "0.0.0.0"
     APP_PORT: int = 8210
+    # Read-only operations console: unset observes all tenants, including NULL.
+    CONSOLE_ENABLED: bool = True
+    CONSOLE_TENANT_ID: str | None = Field(default=None, min_length=1, max_length=128)
+    CONSOLE_ACCESS_TOKEN: SecretStr = SecretStr("")
+    CONSOLE_STATIC_PATH: str = "console/dist"
     LOG_LEVEL: str = "INFO"
     # HTTP body logging is opt-in because bodies may contain memory content.
     LOG_HTTP_BODY_ENABLED: bool = False
@@ -93,6 +98,13 @@ class Settings(BaseSettings):
     L0_PIPELINE_ENABLED: bool = False
     L0_PIPELINE_STREAM: str = "mems:l0:events"
     L0_PIPELINE_MAXLEN: int = 10000
+
+    @field_validator("CONSOLE_TENANT_ID")
+    @classmethod
+    def validate_console_tenant(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("CONSOLE_TENANT_ID must not be blank; unset it for all tenants")
+        return value
 
     # Storage paths
     @property

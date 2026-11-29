@@ -231,6 +231,35 @@ class QueryResultItem(BaseModel):
     tenant_id / user_id
 ```
 
+### 3.1.4 控制台只读 API
+
+- GET /v1/console/overview、/agents、/agents/{agent_id}/knowledge、/pipeline、
+  /outbox-events、/outbox-events/{event_id}、/archives、/services。
+- 控制台为全局只读观测：CONSOLE_TENANT_ID 未设置时读取所有 tenant（含 NULL），
+  设置后限制到该 tenant；tenant_id query 可收窄，tenant_is_null=true 仅选择 NULL
+  tenant，二者同时提供返回 422，超出配置范围返回 403。
+  全局模式按 agent_id 筛选或读画像时须明确 tenant_id 或 tenant_is_null=true；
+  前端携带完整 tenant/user/agent/namespace，user_id 省略精确匹配 NULL，
+  namespace 省略只查默认分区。公开记忆 API 的 identity 隔离语义不变。
+- 画像详情默认为 type=summary；显式 type=profile 只返回有效画像项，
+  不返回 L1 原文/messages、事实/事件/冲突明细或 L3 文件路径。
+- 列表返回 generated_at、status、organization_id、all_tenants、checks、items、next_cursor、
+  has_more；limit=1..100。cursor 绑定筛选条件，切换筛选时须清空 cursor。
+- Outbox 只投影安全字段；aggregate_id 是不可逆引用摘要，不返回原始聚合键、
+  payload、owner 标识或原始异常。全局 distill_due 仅纳入全局观测，不纳入 tenant 指标。
+- 所有 SQL 聚合通过 ConsoleReadRepository 端口；健康检查复用依赖注入的端口，
+  不调用自己 HTTP 接口、不使用全局 status 指标替代收窄后的 tenant 指标。
+- 数据库不可用时列表与汇总返回 HTTP 200 + degraded，计数为 null；
+  无法区分“不存在/不可读取”的事件详情返回 503，不伪装为 404。
+- CONSOLE_ACCESS_TOKEN 配置后使用 Bearer 认证；production 未配置令牌时返回 503。
+  企业 SSO 可替换 get_console_principal 依赖，不能接受客户端声明组织权限。
+- Summary 模型没有版本列，summary.version 返回 null；目录 version 是有效 Profile
+  最高版本。L0 数量、独立 worker 心跳、归档来源完整率未采集时不伪造数值。
+- 控制台响应不记录 body（即使启用了 HTTP body 调试）；审计只记录主体、
+  identity、namespace 摘要和 request_id。控制台没有写接口。
+- 前端构建在 console/dist，API 启动时若存在构建产物则提供 /console/ 和五个 SPA
+  深链接。开发 Vite 使用 8219，/v1 代理到 8210，默认真实数据。
+
 ### 3.2 新增数据库模型
 
 在 `infrastructure/persistence/models.py` 中添加 SQLModel 类，并在
@@ -558,6 +587,7 @@ uvicorn mems.main:app --reload --port 8210
 | 服务 | 端口 | 说明 |
 |------|------|------|
 | Mems API | 8210 | FastAPI 主服务 |
+| Mems 控制台开发服务 | 8219 | Vite；正式构建由 8210 /console/ 同源提供 |
 | MCP Server | 8210 | MCP 协议服务 (预留) |
 | Qdrant | 6333 | 向量数据库 |
 | Redis | 6379 | L0 热记忆缓存 |
@@ -570,4 +600,4 @@ Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) file for 
 
 ---
 
-*最后更新: 2026-09-02*
+*最后更新: 2026-11-29*

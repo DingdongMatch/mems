@@ -41,6 +41,11 @@ _SAFE_FIELDS = {
     "archive_id",
     "l3_path",
     "l3_line",
+    "console_subject",
+    "console_tenant_id",
+    "console_all_tenants",
+    "console_user_id",
+    "console_namespace_hash",
 }
 # Record-only fields. Bodies must never be bound as log context, otherwise every
 # log record produced while handling the request would repeat them.
@@ -69,6 +74,7 @@ _SENSITIVE_KEYWORDS = (
     "cookie",
     "private_key",
     "client_secret",
+    "cursor",
 )
 _MAX_REDACT_DEPTH = 8
 _MAX_CAPTURE_BYTES = 64 * 1024
@@ -285,8 +291,10 @@ class RequestContextMiddleware:
         request_type = _header_value(scope.get("headers", []), b"content-type")
         request_encoding = _header_value(scope.get("headers", []), b"content-encoding")
 
-        request_capture = _BodyCapture() if self.log_bodies else None
-        response_capture = _BodyCapture() if self.log_bodies else None
+        # Console summaries are private even when memory-API debugging is enabled.
+        capture_bodies = self.log_bodies and not scope.get("path", "").startswith("/v1/console")
+        request_capture = _BodyCapture() if capture_bodies else None
+        response_capture = _BodyCapture() if capture_bodies else None
         response_type = ""
         response_encoding = ""
 

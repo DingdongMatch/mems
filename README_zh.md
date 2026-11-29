@@ -56,6 +56,28 @@ uv run python scripts/reset_dev_state.py --yes
 该破坏性命令会删除配置数据库中的表、清空配置的 Redis 数据库、删除 L3 文件和
 所有 Qdrant collection，然后重建数据库结构。仅用于开发环境。
 
+## Mems 控制台
+
+基于 Ant Design 的全局只读控制台包含系统总览、Agent 画像、记忆流水线、归档观测和服务状态五个菜单。构建前端后启动或重启 API：
+
+```bash
+cd console
+npm ci
+npm run build
+cd ..
+uv run python -m mems.main
+```
+
+访问 http://127.0.0.1:8210/console/。前端开发可在 `console/` 运行
+`npm run dev`，访问 http://127.0.0.1:8219/console/，由 Vite 代理到 8210。
+默认读取真实数据。
+
+`CONSOLE_TENANT_ID` 未设置时观测所有 tenant（包括 SQL NULL tenant 数据）；
+设置后限定到指定 tenant。配置 `CONSOLE_ACCESS_TOKEN` 启用共享 Bearer 令牌认证；
+生产环境未配置时拒绝访问控制台。首版不提供写操作或手动蒸馏，画像详情
+显示 L2 摘要与来源 ID。部署、权限与观测边界见
+[控制台说明](console/README.md)和[控制台 API](docs/src/zh/api/console.md)。
+
 ## 5 分钟演示
 
 服务启动后（见快速开始），跑一遍完整的记忆闭环：

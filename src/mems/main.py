@@ -5,13 +5,14 @@ from pathlib import Path
 from fastapi import FastAPI
 from contextlib import asynccontextmanager
 
-from mems.config import settings
+from mems.config import PROJECT_ROOT, settings
 from mems.infrastructure.external.embedding import close_embedding_service
 from mems.infrastructure.external.llm_client import close_llm_client
 from mems.infrastructure.external.redis_service import close_redis_service
 from mems.infrastructure.external.vector_service import close_vector_service
 from mems.infrastructure.persistence.database import engine, init_db
-from mems.interfaces.api import memories
+from mems.interfaces.api import console, memories
+from mems.interfaces.api.console_static import ConsoleStaticFiles
 from mems.interfaces.api.middleware import RequestSizeLimitMiddleware
 from mems.interfaces.bootstrap import build_outbox_worker
 from mems.infrastructure.external.scheduler import scheduler_service
@@ -38,6 +39,7 @@ async def lifespan(app: FastAPI):
 
         if settings.OUTBOX_WORKER_ENABLED:
             worker_task = asyncio.create_task(build_outbox_worker().run_forever())
+        app.state.outbox_worker_task = worker_task
 
         if settings.SCHEDULER_ENABLED:
             from mems.interfaces.bootstrap import trigger_archive_automatically
@@ -54,6 +56,7 @@ async def lifespan(app: FastAPI):
 
         yield
     finally:
+        app.state.outbox_worker_task = None
         if settings.SCHEDULER_ENABLED:
             await _cleanup("scheduler", scheduler_service.shutdown)
 
@@ -117,6 +120,14 @@ app = FastAPI(
         "3. `POST /v1/mems/redistill` 用当前模型将归档 L3 记录再蒸馏到 L2。\n"
         "4. `GET /v1/mems/status` 查看系统和流水线状态。\n"
         "5. `GET /v1/mems/health` 做轻量健康检查。"
+        "\n\n## Internal console / 内部控制台\n"
+        "Read-only GET /v1/console/* endpoints provide global observation. "
+        "CONSOLE_TENANT_ID unset includes all tenants and NULL-tenant data; "
+        "setting it restricts console access to that tenant. "
+        "ConsoleAccessToken bearer authentication is required when configured; "
+        "production refuses console access without a token. "
+        "Build the Ant Design frontend to serve it at /console/.\n"
+        "控制台支持全局只读观测，可配置限定 tenant，不提供手动蒸馏、编辑或删除；默认仅展示 L2 摘要与来源 ID。"
     ),
     version="0.1.0",
     lifespan=lifespan,
@@ -132,6 +143,11 @@ app.add_middleware(
 )
 
 app.include_router(memories.router)
+app.include_router(console.router)
+
+console_dist = PROJECT_ROOT / settings.CONSOLE_STATIC_PATH
+if settings.CONSOLE_ENABLED and (console_dist / "index.html").is_file():
+    app.mount("/console", ConsoleStaticFiles(directory=console_dist), name="console")
 
 
 if __name__ == "__main__":

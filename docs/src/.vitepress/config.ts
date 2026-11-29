@@ -54,7 +54,8 @@ export default withMermaid(defineConfig({
                 { text: 'Write', link: '/api/write' },
                 { text: 'Redistill', link: '/api/redistill' },
                 { text: 'Status', link: '/api/status' },
-                { text: 'Health', link: '/api/health' }
+                { text: 'Health', link: '/api/health' },
+                { text: 'Operations Console', link: '/api/console' }
               ]
             },
             {
@@ -111,7 +112,8 @@ export default withMermaid(defineConfig({
                 { text: 'Write', link: '/zh/api/write' },
                 { text: 'Redistill', link: '/zh/api/redistill' },
                 { text: 'Status', link: '/zh/api/status' },
-                { text: 'Health', link: '/zh/api/health' }
+                { text: 'Health', link: '/zh/api/health' },
+                { text: '控制台', link: '/zh/api/console' }
               ]
             },
             {

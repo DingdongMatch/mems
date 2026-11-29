@@ -36,4 +36,4 @@ class SqlDatabaseHealthCheck:
         self._session = session
 
     def healthcheck(self) -> None:
-        self._session.exec(select(orm.MemsL1Episodic).limit(1)).all()
+        self._session.exec(select(orm.MemsL1Episodic.id).limit(1)).all()

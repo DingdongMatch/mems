@@ -57,6 +57,30 @@ This destructive command drops the configured database tables, clears the
 configured Redis database, removes L3 files and all Qdrant collections, then
 recreates the schema. It is for development only.
 
+## Operations Console
+
+The global, read-only Ant Design console includes overview, Agent profiles, pipeline,
+archives, and service health. Build it before starting or restarting the API:
+
+```bash
+cd console
+npm ci
+npm run build
+cd ..
+uv run python -m mems.main
+```
+
+Open http://127.0.0.1:8210/console/. For frontend development, run
+`npm run dev` in `console/` and open http://127.0.0.1:8219/console/; Vite proxies
+API requests to port 8210. Real data is the default.
+
+Leave `CONSOLE_TENANT_ID` unset to observe all tenants, including SQL NULL-tenant
+records; set it to restrict the console to one tenant. Configure `CONSOLE_ACCESS_TOKEN`
+for shared Bearer authentication; production refuses console access without it.
+V1 has no write actions or manual distillation, and profile details show L2
+summaries and source IDs. See [Console setup](console/README.md) and the
+[Console API guide](docs/src/api/console.md) for access and observation limits.
+
 ## 5-Minute Demo
 
 With the API running (see Quick Start), try the memory loop end to end:

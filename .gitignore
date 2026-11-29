@@ -47,6 +47,9 @@ docs/node_modules/
 docs/src/.vitepress/cache/
 docs/src/.vitepress/dist/
 
+# Mems console
+console/node_modules/
+
 # IDE
 .idea/
 .vscode/

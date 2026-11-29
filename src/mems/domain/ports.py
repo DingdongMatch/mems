@@ -9,6 +9,15 @@ from datetime import datetime
 from typing import Any, ContextManager, Optional, Protocol
 
 from mems.domain.archive import ArchiveBatch
+from mems.domain.console import (
+    ConsoleAgentItem,
+    ConsoleArchiveItem,
+    ConsoleKnowledgeItem,
+    ConsoleOutboxDetail,
+    ConsoleOutboxItem,
+    ConsoleScope,
+    ConsoleTraceRecord,
+)
 from mems.domain.identity import MemoryIdentity
 from mems.domain.knowledge import (
     ConflictLog,
@@ -19,6 +28,52 @@ from mems.domain.knowledge import (
 )
 from mems.domain.memory import EpisodicMemory, WorkingMemory
 from mems.domain.outbox import OutboxEvent
+
+
+class ConsoleReadRepository(Protocol):
+    """Bounded global or tenant-scoped projections; never exposes source bodies."""
+
+    def rollback(self) -> None: ...
+
+    def metrics(
+        self, scope: ConsoleScope, since: datetime, archive_cutoff: datetime, now: datetime
+    ) -> dict[str, Any]: ...
+
+    def agents(
+        self, scope: ConsoleScope, query: str | None, limit: int, after: list[str] | None
+    ) -> list[ConsoleAgentItem]: ...
+
+    def knowledge(
+        self, scope: ConsoleScope, kind: str, limit: int, before_id: int | None
+    ) -> list[ConsoleKnowledgeItem]: ...
+
+    def archives(
+        self,
+        scope: ConsoleScope,
+        start: datetime | None,
+        end: datetime | None,
+        limit: int,
+        before_id: int | None,
+    ) -> list[ConsoleArchiveItem]: ...
+
+    def outbox_events(
+        self,
+        scope: ConsoleScope,
+        status: str | None,
+        event_type: str | None,
+        limit: int,
+        before_id: int | None,
+    ) -> list[ConsoleOutboxItem]: ...
+
+    def outbox_event(self, scope: ConsoleScope, event_id: int) -> ConsoleOutboxDetail | None: ...
+
+    def traces(self, scope: ConsoleScope, limit: int) -> list[ConsoleTraceRecord]: ...
+
+
+class ConsoleHealthPort(Protocol):
+    """Dependency and process observations, without cross-organization metrics."""
+
+    async def checks(self) -> dict[str, dict[str, Any]]: ...
 
 
 class WorkingMemoryStore(Protocol):
