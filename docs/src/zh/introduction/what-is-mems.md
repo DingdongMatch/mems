@@ -1,107 +1,37 @@
 # 什么是 Mems
 
-Mems 是面向 AI Agent 的记忆基础设施。通过 L0–L3 四层冷热解耦架构，为长期运行的 Agent 提供低成本检索、结构化进化与跨世纪保存的记忆基座。
+Mems 是面向 AI Agent 的实验性记忆基础设施。它保存值得记住的内容，在需要时返回相关候选，并可用 LLM 将原文提炼为结构化知识。当前处于研发阶段，尚未发布正式版本，不承诺 API 或数据库向后兼容。
 
-它解决的核心问题是：
+## 解决什么问题
 
-- 长期运行的 Agent 持续产生噪声，难以从经历中提取有效信号
-- 原始对话大量堆积，难以沉淀为稳定、可复用的长期知识
-- 热记忆、历史事件、用户偏好与长期归档混在同一个 memory bucket，召回边界模糊
-- 第三方 Agent 缺少统一、清晰的记忆 API，接入成本高
+长期运行的 Agent 会积累对话、用户偏好、项目经历和事件。只把这些内容全部放进 prompt 成本较高，也难以追溯结论来自哪里。Mems 把原文、近期缓存、提炼后的知识和归档分开保存，再按问题召回相关记录。
 
-Mems 用四层架构解决这个问题：
+例如，用户说“我喜欢 Rust，回答尽量简洁”：
 
-- `L0` 热记忆缓存：Redis 承载近期会话快照，毫秒级召回活跃上下文
-- `L1` 情景记忆账本：以 SQL 为在线真相源并保留原始消息，Qdrant 提供向量副本，支持回放、审计与溯源
-- `L2` 蒸馏长期知识：LLM 流水线把 L1 叙事提炼为画像、事实、事件与摘要，形成稳定、可复用的语义知识
-- `L3` 跨世纪归档：以 Text-First JSONL 持久化超长期记忆，可读、可迁移，同时作为再蒸馏的原料库
+1. Remember 保存原文到 L1，并尝试写入 L0 热缓存。
+2. 启用 LLM 且触发蒸馏后，L2 可以保存偏好及来源引用。
+3. 询问“这个用户喜欢什么语言”时，Recall 返回相关候选。
+4. 调用方选择候选、组装提示词并生成回答。
 
-对接入方来说，API 很简单：
+## 四层各负责什么
 
-1. `POST /v1/mems/write` — Remember：把值得记住的内容写入记忆
-2. `POST /v1/mems/query` — Recall：跨 L0/L1/L2 召回相关记忆
-
-## 进化闭环：L3 → L2 再蒸馏
-
-归档不是终点。L3 JSONL 完整保留原始记忆，因此当底层模型变得更强时，旧记忆可以
-随时重新进入蒸馏流水线：通过 `POST /v1/mems/redistill` 用当前
-`OPENAI_MODEL` 重新提取与对账，经版本链
-（`supersedes` + 冲突日志）无损升级 L2 长期知识。记录按「内容指纹 + 模型名」
-去重，模型升级后旧数据会自动重新具备再蒸馏资格——记忆只写一次，却能在模型
-进步时层层重生。
-
-## 记忆分类的认知科学视角
-
-Mems 的分层设计借用了认知科学对记忆系统的经典分类。理解这些概念有助于回答
-"为什么是四层、每一层在回答什么问题"。
-
-### 核心概念
-
-- **陈述性记忆（declarative memory）**：能够被有意识地回忆并表述出来的记忆，
-  包含情景记忆与语义记忆两类
-  [Squire, 2004](https://doi.org/10.1016/j.nlm.2004.06.005)。
-- **情景记忆（episodic memory）**：对具体事件的记忆——"某时、某地、经历了
-  什么"。Endel Tulving 于 1972 年首次将其与语义记忆区分
-  [Tulving, 1972](https://en.wikipedia.org/wiki/Episodic_memory)，2002 年进一步
-  将其描述为"心理时间旅行"（mental time travel），即重新体验过去的特定事件
-  [Tulving, 2002](https://doi.org/10.1146/annurev.psych.53.100901.135114)。
-  中文心理学文献中也译作"情节记忆"。
-- **语义记忆（semantic memory）**：关于世界的一般性知识——事实、概念、词义
-  等，不依赖特定的时空，也不要求回忆者亲自经历过
-  [Tulving, 1972](https://en.wikipedia.org/wiki/Semantic_memory)。
-- **记忆巩固（memory consolidation）**：新形成的记忆随时间逐步稳定、转化为
-  长期记忆的过程 [Squire & Zola-Morgan,
-  1991](https://doi.org/10.1126/science.1896849)。
-
-### 认知科学概念与 Mems 实现的映射
-
-| 认知科学概念 | Mems 对应 | 设计如何实现 |
+| 层级 | 含义 | 用途 |
 | --- | --- | --- |
-| 情景记忆 | `L1` 情景账本（`mems_l1_episodic`） | `content` 保存原始叙事；`messages_json` 保留结构化原文用于保真回放与审计；`source_l1_ids` 提供证据溯源；Qdrant 向量副本支持语义召回 |
-| 语义记忆 | `L2` 蒸馏知识：画像（`mems_l2_profile_item`）、事实（`mems_l2_fact`）、事件（`mems_l2_event`）、摘要（`mems_l2_summary`） | 画像 = `category + key + value` 稳定断言（例：`preference / coffee / 美式` → "用户偏好美式咖啡"）；事实 = `subject + predicate + object` 三元组（例：`Mems → uses → Qdrant`）；事件 = `subject + action + object + time_hint`（例：`user → completed → onboarding @ 2026-08-01`）；摘要 = 滚动长文 + 向量副本（例："用户近期主要在参与 Mems 文档写作"） |
-| 记忆巩固 | `L3` 冷归档 → `L3→L2` 再蒸馏 | 超过 `ARCHIVE_DAYS` 的记录原子写入 JSONL 归档；模型升级后手动再蒸馏，通过版本链升级 L2 知识 |
-| 工作记忆（类比） | `L0` 热缓存 | 近期记忆的快速召回窗口（Redis TTL 快照），不管理运行时状态 |
+| L0 热缓存 | 带 TTL 的近期快照 | 快速读取近期记忆 |
+| L1 情景账本 | 原始记忆正文与结构化消息 | 检索、审计和证据追溯 |
+| L2 蒸馏知识 | 画像、事实、事件和摘要 | 复用提炼后的信息 |
+| L3 归档 | 长期保存的 JSONL 原文 | 文件读取和手动再蒸馏 |
 
-> **设计边界**：Mems 借用认知科学的分类来启发分层架构，是一种设计隐喻，
-> 并不声称模拟生物记忆系统。Mems 只负责存储和召回记忆，不管理运行时状态。
+“情景记忆”指具体经历，“语义知识”指从经历中提炼的断言。这些名称是设计类比，不表示系统模拟生物记忆。L3 使用普通文本格式便于长期读取与迁移；保存寿命仍取决于实际备份和存储运维。
 
-### 记忆分类思维导图
+## 再蒸馏如何工作
 
-```mermaid
-mindmap
-  root((记忆 Memory))
-    陈述性 Declarative
-      episodic["情景记忆 Episodic：具体经历"]
-        l1["L1 情景账本 Episodic Ledger"]
-          c1["content 原始叙事"]
-          c2["messages_json 保真回放"]
-          c3["source_l1_ids 证据溯源"]
-          c4["Qdrant 向量副本"]
-      semantic["语义记忆 Semantic：一般知识"]
-        p["L2 画像 Profile：category+key+value"]
-        f["L2 事实 Fact：subject-predicate-object"]
-        e["L2 事件 Event：subject-action-object+time_hint"]
-        s["L2 摘要 Summary：滚动长文+向量"]
-    长期巩固 Consolidation
-      l3["L3 冷归档 Archive"]
-      rd["L3→L2 再蒸馏 Re-distill：模型升级后重新提炼"]
-    工作记忆类比 Working Memory
-      l0["L0 热缓存 Hot Cache"]
-```
+已有 L3 归档时，可手动请求 `POST /v1/redistillation-runs`，使用当前模型重新提取、对账并更新 L2。更换模型不会自动启动任务。去重同时考虑内容、模型、流程与上下文指纹，原文提供重新提取的依据。
 
-### 参考文献与扩展阅读
+再蒸馏是正常的知识处理能力，不是数据库升级。研发期结构变更后使用[重置流程](../development/database.md)重新开始。
 
-- Tulving, E. (1972). *Episodic and semantic memory*. In E. Tulving & W.
-  Donaldson (Eds.), *Organization of Memory* (pp. 381–403). Academic Press.
-- Tulving, E. (2002). Episodic memory: From mind to brain. *Annual Review of
-  Psychology*, 53, 1–25. <https://doi.org/10.1146/annurev.psych.53.100901.135114>
-- Squire, L. R. (2004). Memory systems of the brain: A brief history and current
-  perspective. *Neurobiology of Learning and Memory*, 82(3), 171–177.
-  <https://doi.org/10.1016/j.nlm.2004.06.005>
-- Squire, L. R., & Zola-Morgan, S. (1991). The medial temporal lobe memory
-  system. *Science*, 253(5026), 1380–1386.
-  <https://doi.org/10.1126/science.1896849>
-- Wikipedia: [Episodic memory](https://en.wikipedia.org/wiki/Episodic_memory) ·
-  [Semantic memory](https://en.wikipedia.org/wiki/Semantic_memory) ·
-  [Declarative memory](https://en.wikipedia.org/wiki/Declarative_memory) ·
-  [Memory consolidation](https://en.wikipedia.org/wiki/Memory_consolidation)
+## Mems 与调用方的边界
+
+Mems 存储和召回记忆。身份授权、会话上下文、活动计划、临时变量、提示词与最终决策由调用方负责。召回分数表示排序，不保证事实正确；来源引用用于核验。
+
+开始实验请读[快速开始](../quick-start.md)，准备接入请读[接入总览](../integration/overview.md)，内部实现见[架构总览](./architecture.md)。

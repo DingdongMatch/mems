@@ -14,8 +14,10 @@ from qdrant_client.http.exceptions import UnexpectedResponse
 from mems.config import settings
 from mems.domain.knowledge import Summary
 from mems.domain.memory import EpisodicMemory
+from mems.domain.services.knowledge_vectors import l2_record_content
 from mems.infrastructure.external.vector_payload import (
     episodic_payload,
+    l2_payload,
     summary_payload,
 )
 
@@ -73,6 +75,7 @@ class VectorService:
             "session_id",
             "namespace",
             "vector_id",
+            "record_type",
         ]
         for field_name in index_fields:
             try:
@@ -178,9 +181,29 @@ class VectorService:
                         namespace=summary.namespace,
                         vector_id=summary.vector_id,
                         content=summary.content,
+                        record_id=summary.id,
+                        source_l1_ids=summary.source_l1_ids,
                     ),
                 }
             ],
+        )
+
+    async def upsert_l2_knowledge(
+        self, collection_name: str, record_type: str, record: Any, vector: list[float]
+    ) -> bool:
+        if record.id is None or record_type not in {"profile", "fact", "event", "summary"}:
+            return False
+        content = l2_record_content(record_type, record)
+        payload = l2_payload(
+            record_type=record_type, record_id=record.id,
+            tenant_id=record.tenant_id, user_id=record.user_id,
+            agent_id=record.agent_id, namespace=record.namespace,
+            content=content, source_l1_ids=record.source_l1_ids,
+            vector_id=(record.vector_id if record_type == "summary" else None),
+        )
+        return await self.upsert(
+            collection_name,
+            [{"id": payload["vector_id"], "vector": vector, "payload": payload}],
         )
 
     async def search(
@@ -189,11 +212,12 @@ class VectorService:
         query_vector: list[float],
         top_k: int = 5,
         filter_agent_id: Optional[str] = None,
-        filters: Optional[dict[str, str]] = None,
+        filters: Optional[dict[str, str | None]] = None,
         offset: int = 0,
+        memory_type: str | None = None,
     ) -> list[dict[str, Any]]:
         client = await self._get_client()
-        must_conditions: list[models.FieldCondition] = []
+        must_conditions: list[models.Condition] = []
         if filter_agent_id:
             must_conditions.append(
                 models.FieldCondition(
@@ -202,7 +226,11 @@ class VectorService:
                 )
             )
         for key, value in (filters or {}).items():
-            if value:
+            if value is None:
+                must_conditions.append(
+                    models.IsEmptyCondition(is_empty=models.PayloadField(key=key))
+                )
+            else:
                 must_conditions.append(
                     models.FieldCondition(
                         key=key,
@@ -213,6 +241,29 @@ class VectorService:
         if must_conditions:
             query_filter = models.Filter(
                 must=must_conditions  # type: ignore[arg-type]
+            )
+
+        l2_types = ["l2_profile", "l2_fact", "l2_event", "l2_summary"]
+        if memory_type == "l2":
+            query_filter = models.Filter(
+                must=[*must_conditions, models.FieldCondition(
+                    key="memory_type", match=models.MatchAny(any=l2_types)
+                )]
+            )
+        elif memory_type == "l1_episodic":
+            # Keep historical L1 points that predate memory_type while excluding
+            # every current and future typed L2 point.
+            query_filter = models.Filter(
+                must=must_conditions,
+                must_not=[models.FieldCondition(
+                    key="memory_type", match=models.MatchAny(any=l2_types)
+                )],
+            )
+        elif memory_type is not None:
+            query_filter = models.Filter(
+                must=[*must_conditions, models.FieldCondition(
+                    key="memory_type", match=models.MatchValue(value=memory_type)
+                )]
             )
 
         response = await client.query_points(
@@ -232,7 +283,7 @@ class VectorService:
                 "score": point.score,
                 "payload": point.payload or {},
             }
-            for point in response.points
+            for point in sorted(response.points, key=lambda p: (-p.score, str(p.id)))
         ]
 
     async def delete_collection(self, collection_name: str) -> bool:

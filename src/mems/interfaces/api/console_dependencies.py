@@ -161,7 +161,7 @@ def get_console_health(
         scheduler_enabled=settings.SCHEDULER_ENABLED,
         embedding_provider=settings.EMBEDDING_PROVIDER,
         llm_enabled=settings.LLM_PROVIDER == "openai"
-        and bool(settings.OPENAI_API_KEY.get_secret_value()),
+        and bool(settings.OPENAI_LLM_API_KEY.get_secret_value()),
         archive_schedule=f"每日 {settings.ARCHIVE_CRON_HOUR:02d}:{settings.ARCHIVE_CRON_MINUTE:02d}（调度器时区）",
     )
 

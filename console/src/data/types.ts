@@ -93,6 +93,8 @@ export interface AgentDto {
 export interface KnowledgeItem {
   id: number;
   kind: "profile" | "summary";
+  subject_kind?: "owner" | "named" | "legacy_unknown" | null;
+  subject?: string | null;
   summary: string;
   source_l1_ids: number[];
   version: number | null;

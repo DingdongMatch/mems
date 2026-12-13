@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Optional
 
 from mems.domain.identity import Importance
@@ -13,10 +12,6 @@ from mems.domain.memory import EpisodicMemory
 
 
 MIN_DISTILL_IMPORTANCE = 0.5
-_MIN_ASCII_LENGTH = 8
-_MIN_CJK_LENGTH = 2
-_ASCII_NOISE = re.compile(r"\b(?:thanks|thank\s+you|ok|okay)\b", re.IGNORECASE)
-_CJK_NOISE = ("你好", "谢谢", "收到", "好的")
 
 
 def is_high_value(importance_score: float, threshold: float) -> bool:
@@ -42,23 +37,4 @@ def filter_record(content: str) -> Optional[str]:
 
     在调用 LLM 之前过滤低价值的来源记录，返回跳过原因。
     """
-    content = content.strip()
-    lowered = content.lower()
-
-    if not content:
-        return "empty"
-    cjk_length = len(re.findall(r"[\u4e00-\u9fff]", content))
-    minimum_length = _MIN_CJK_LENGTH if cjk_length else _MIN_ASCII_LENGTH
-    measured_length = cjk_length if cjk_length else len(content)
-    if measured_length < minimum_length:
-        return "low_signal"
-    if (
-        all(marker in lowered for marker in ["user:", "assistant:"])
-        and len(content) < 30
-    ):
-        return "low_signal"
-    if (_ASCII_NOISE.search(lowered) or any(m in lowered for m in _CJK_NOISE)) and len(
-        content
-    ) < 40:
-        return "greeting"
-    return None
+    return "empty" if not content.strip() else None

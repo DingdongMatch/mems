@@ -21,7 +21,7 @@ Mems 控制台是面向内部运维的全局只读观测工具，用于回答三
 ## 2. 现有能力与本次补齐
 
 - 已有 GET /v1/mems/status 和 GET /v1/mems/health，可提供依赖健康、部分队列和 L2 统计。
-- 已有 /v1/mems/write、/v1/mems/query 和 /v1/mems/redistill。其中再蒸馏接口继续保留给受控的外部调用方，但首期控制台不调用、不包装，也不提供手动触发按钮。
+- 已有 /v1/memories、/v1/memories/search 和 /v1/redistillation-runs。其中再蒸馏接口继续保留给受控的外部调用方，但首期控制台不调用、不包装，也不提供手动触发按钮。
 - Outbox 已实现事务入队、claim、租约、重试和死信；本次新增控制台事件分页、聚合计数和归档批次查询。
 - 新增只读 SQL 投影仓储，补齐 Agent 目录、摘要读模型、来源 ID 汇总、归档批次和流水线聚合；不加载 L1 原文或 Outbox payload。
 - 控制台已有独立 Bearer 认证依赖和服务端可选 tenant 范围限制；生产环境未配置 CONSOLE_ACCESS_TOKEN 时返回 503。当前是内部共享令牌，不是企业 SSO；后续可替换 get_console_principal 接入可信 SSO/OIDC 主体。
@@ -65,7 +65,7 @@ Mems 控制台是面向内部运维的全局只读观测工具，用于回答三
 - console/src/api/client.ts、console/src/data/types.ts：类型契约、错误映射、请求封装及显式 mock 切换。
 - src/mems/interfaces/api/console.py：八个只读路由与安全错误映射。
 - src/mems/domain/console.py：ConsolePrincipal、ConsoleScope 与响应 DTO。
-- src/mems/application/console_query_service.py：聚合读用例、筛选、游标分页和 DTO 组装。
+- src/mems/application/console_search_service.py：聚合读用例、筛选、游标分页和 DTO 组装。
 - src/mems/domain/ports.py：ConsoleReadRepository 与 ConsoleHealthPort 只读端口。
 - src/mems/infrastructure/persistence/repositories/console_read.py：SQL 聚合、identity 过滤和游标查询。
 - src/mems/interfaces/api/console_dependencies.py：认证、全局/限定 tenant 范围与精确 identity 校验与查询服务装配。
@@ -102,7 +102,7 @@ ConsolePrincipal 声明全局观测权限或单个 tenant 限制；请求中的 
 
 ### 6.2 明确不进入首期的接口
 
-控制台首期不新增 POST /v1/console/redistill-jobs，也不把现有同步 POST /v1/mems/redistill 包装成按钮。若后续出现运营触发需求，再单独设计持久化 job、幂等键、审计记录和权限等级；该需求不影响首期只读接口。
+控制台首期不新增 POST /v1/console/redistill-jobs，也不把现有同步 POST /v1/redistillation-runs 包装成按钮。若后续出现运营触发需求，再单独设计持久化 job、幂等键、审计记录和权限等级；该需求不影响首期只读接口。
 
 Outbox 当前只保留事件最新状态。首期详情 API 展示已有字段；若未来需要逐次 claim、续租、失败和重试的完整时间线，再新增 mems_outbox_attempt/history 表。
 

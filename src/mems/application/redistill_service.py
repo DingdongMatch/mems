@@ -19,6 +19,7 @@ from mems.application.distill_service import DistillApplicationService
 from mems.domain.archive import ArchiveBatch
 from mems.domain.identity import MemoryIdentity
 from mems.domain.knowledge import DistillSource
+from mems.domain.services.extraction import CONTEXT_LIMIT, context_fingerprint, select_context
 from mems.domain.ports import (
     ArchiveRepository,
     Clock,
@@ -31,6 +32,18 @@ logger = logging.getLogger(__name__)
 
 class _AlreadyProcessed(Exception):
     pass
+
+
+class RedistillationUnavailable(Exception):
+    """The configured deployment cannot perform re-distillation."""
+
+
+class RedistillationFailed(Exception):
+    """A run-level failure, including counters from already committed sources."""
+
+    def __init__(self, result: RedistillResponse):
+        super().__init__("Re-distillation failed")
+        self.result = result
 
 
 class RedistillRepositories(Protocol):
@@ -189,18 +202,18 @@ class RedistillApplicationService:
         limit = min(batch_size or self._batch_size, self._batch_size)
         start_utc = _as_utc(start) if start is not None else None
         end_utc = _as_utc(end) if end is not None else None
+        if start_utc is not None and end_utc is not None and start_utc > end_utc:
+            raise ValueError("start_date must not be after end_date")
         processed = created = updated = skipped = attempted = failed = 0
         if settings.LLM_PROVIDER != "openai":
-            return RedistillResponse(
-                success=False, processed=0, created=0, updated=0, skipped=0,
-                message="LLM is not configured; distillation is disabled",
-            )
+            raise RedistillationUnavailable("LLM is not configured; distillation is disabled")
 
         try:
             archives = self._repos.archive.list(identity=identity)
             if not archives:
                 return self._response(message="No archive batches found")
 
+            history: dict[str, list[DistillSource]] = {}
             for archive in archives:
                 if attempted >= limit:
                     break
@@ -246,37 +259,47 @@ class RedistillApplicationService:
                         ):
                             skipped += 1
                             continue
+                        try:
+                            source = DistillSource.from_archive_record(record, str(path), line_no)
+                        except (TypeError, ValueError, KeyError):
+                            skipped += 1
+                            logger.warning(
+                                "Skipping invalid archive source",
+                                extra={
+                                    "event": "redistill.source.invalid",
+                                    "operation": "redistill",
+                                    "archive_id": archive.id,
+                                    "l3_line": line_no,
+                                },
+                            )
+                            continue
+                        buffer = history.get(source.session_id or "", []) if source.session_id else []
+                        previous = select_context(source, [r for r in buffer if (r.created_at, r.source_id) < (source.created_at, source.source_id)])
+                        if source.session_id:
+                            history[source.session_id] = [*buffer, source][-CONTEXT_LIMIT:]
                         if importance < min_importance:
                             continue
                         if start_utc is not None and created_at < start_utc:
                             continue
                         if end_utc is not None and created_at > end_utc:
                             continue
-
                         fingerprint = content_fingerprint(record)
-                        if self._repos.redistill.exists(fingerprint, self._model):
-                            skipped += 1
-                            continue
-
-                        archive_path = path
-                        try:
-                            source = DistillSource.from_archive_record(
-                                record, str(archive_path), line_no
-                            )
-                        except (TypeError, ValueError, KeyError):
+                        pipeline_version = self._distill_service.pipeline_version
+                        context_hash = context_fingerprint(previous)
+                        if self._repos.redistill.exists(fingerprint, self._model, pipeline_version, context_hash):
                             skipped += 1
                             continue
 
                         def finalize_progress(
                             fingerprint: str = fingerprint,
-                            path: Path = archive_path,
+                            archive_path: str = str(path),
                             line_no: int = line_no,
                         ) -> None:
                             inserted = self._repos.redistill.add(
                                 fingerprint,
                                 self._model,
-                                str(path),
-                                line_no,
+                                archive_path,
+                                line_no, pipeline_version, context_hash,
                             )
                             if not inserted:
                                 raise _AlreadyProcessed
@@ -284,7 +307,7 @@ class RedistillApplicationService:
                         attempted += 1
                         try:
                             created_in, updated_in = await self._distill_service.process_source(
-                                source, finalize=finalize_progress
+                                source, finalize=finalize_progress, previous=previous
                             )
                             self._session.commit()
                         except _AlreadyProcessed:
@@ -296,8 +319,7 @@ class RedistillApplicationService:
                             self._session.rollback()
                             logger.error(
                                 "Re-distillation source failed",
-                                exc_info=True,
-                                extra={
+                                    extra={
                                     "event": "redistill.source.failed",
                                     "operation": "redistill",
                                     "source_l1_id": source.source_id,
@@ -313,8 +335,7 @@ class RedistillApplicationService:
                 except OSError as exc:
                     logger.warning(
                         "Skipping unreadable archive file",
-                        exc_info=True,
-                        extra={
+                            extra={
                             "event": "redistill.archive_unreadable",
                             "operation": "redistill",
                             "archive_id": archive.id,
@@ -340,7 +361,7 @@ class RedistillApplicationService:
                     "result": "failed",
                 },
             )
-            return RedistillResponse(
+            raise RedistillationFailed(RedistillResponse(
                 success=False,
                 attempted=attempted,
                 failed=failed,
@@ -349,7 +370,7 @@ class RedistillApplicationService:
                 updated=updated,
                 skipped=skipped,
                 message="Re-distillation failed",
-            )
+            )) from exc
 
         logger.info(
             "Re-distillation run completed",

@@ -1,12 +1,12 @@
-# Status — 系统状态与流水线指标
+# 系统状态与流水线指标
 
-## Endpoint
+## 接口
 
 | 项 | 值 |
 | --- | --- |
 | URI | `/v1/mems/status` |
 | 方法 | `GET` |
-| 默认 Base URL | `http://localhost:8210` |
+| 默认地址 | `http://localhost:8210` |
 
 返回四类信息：
 
@@ -108,8 +108,7 @@ curl http://localhost:8210/v1/mems/status
 
 - 数据库不健康时，SQL 派生指标为 `null`，端点仍返回 HTTP 200 和组件检查结果；
 - `pending_archive` 的「过期」指 `created_at < now - ARCHIVE_DAYS`；
-- `stale_*` 的阈值固定为 365 天（`STALE_MEMORY_DAYS`），与验证衰减的排序影响
-  对应；
+- `stale_*` 的阈值固定为 365 天（`STALE_MEMORY_DAYS`），仅用于观测，不改变召回排序；
 - `summary_items` 是全部 Summary（含待同步），不是只统计活跃项。
 
 ## 使用建议
@@ -128,3 +127,5 @@ curl http://localhost:8210/v1/mems/status
 
 组件级异常不会让整个端点 500：对应检查项会标记为 `unhealthy` 并携带
 `detail`，整体 `status` 按规则降级。
+
+version 是当前开发构建标识，不表示已发布稳定版本。

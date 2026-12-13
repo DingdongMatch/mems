@@ -38,6 +38,10 @@ _SAFE_FIELDS = {
     "l2_created",
     "l2_updated",
     "skipped",
+    "channel_counts",
+    "budget_skips",
+    "elapsed_ms",
+    "reason",
     "archive_id",
     "l3_path",
     "l3_line",
@@ -287,12 +291,16 @@ class RequestContextMiddleware:
         status_code = 500
         started = perf_counter()
         method = scope.get("method", "")
-        query = _redact_query(scope.get("query_string", b"").decode("latin-1"))
+        path = scope.get("path", "")
+        private_read = path == "/v1/memories/search" or path == "/v1/knowledge" or (
+            path.startswith("/v1/memories/") or path.startswith("/v1/redistillation-runs/")
+        )
+        query = "" if private_read else _redact_query(scope.get("query_string", b"").decode("latin-1"))
         request_type = _header_value(scope.get("headers", []), b"content-type")
         request_encoding = _header_value(scope.get("headers", []), b"content-encoding")
 
-        # Console summaries are private even when memory-API debugging is enabled.
-        capture_bodies = self.log_bodies and not scope.get("path", "").startswith("/v1/console")
+        # Query and console bodies remain private even with HTTP body debugging.
+        capture_bodies = self.log_bodies and not (path.startswith("/v1/console") or private_read)
         request_capture = _BodyCapture() if capture_bodies else None
         response_capture = _BodyCapture() if capture_bodies else None
         response_type = ""

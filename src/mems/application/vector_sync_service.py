@@ -12,6 +12,8 @@ from mems.domain.ports import (
     UnitOfWork,
     VectorStorePort,
 )
+from mems.domain.knowledge import Summary
+from mems.domain.services.knowledge_vectors import L2VectorRecord, l2_record_content
 
 
 class VectorSyncApplicationService:
@@ -36,8 +38,8 @@ class VectorSyncApplicationService:
     async def sync(self, event: OutboxEvent) -> bool:
         payload = event.payload
         kind = payload.get("kind")
-        vector_id = payload["vector_id"]
-        content = payload["content"]
+        vector_id = payload.get("vector_id", "")
+        content = payload.get("content", "")
         agent_id = event.agent_id or payload["agent_id"]
         namespace = event.namespace or payload.get("namespace")
         identity = MemoryIdentity(
@@ -79,39 +81,53 @@ class VectorSyncApplicationService:
                 return False
             memory.mark_vector_ready(self._clock.now())
             self._episodic.save(memory)
-        elif kind == "summary":
-            summaries = self._knowledge.list_summaries(identity)
-            summary = next(
-                (item for item in summaries if item.vector_id == vector_id), None
-            )
-            if summary is None:
+        elif kind in {"profile", "fact", "event", "summary"}:
+            raw_record_id = payload.get("record_id", payload.get("summary_id"))
+            if not isinstance(raw_record_id, int | str) or not str(raw_record_id).isdigit():
+                raise ValueError("L2 vector event has no valid record ID")
+            record_id = int(raw_record_id)
+            # Read the current row under a lock: delayed/replayed events never
+            # embed an old outbox snapshot or overwrite a concurrent backfill.
+            record = self._knowledge.get_vector_record(identity, kind, record_id, for_update=True)
+            if record is None:
+                if kind == "summary" and payload.get("vector_id"):
+                    return await self._vector.delete_points(
+                        collection_name, [str(payload["vector_id"])]
+                    )
                 return True
-            vectors = await self._embedding.embed([content])
-            vector = vectors[0]
+            if record.id is None:
+                raise ValueError("L2 vector source has no ID")
+            content = l2_record_content(kind, record)
             try:
-                synced = await self._vector.upsert_summary(
-                    collection_name, summary, vector
-                )
+                vectors = await self._embedding.embed([content])
+                if len(vectors) != 1 or not vectors[0]:
+                    raise ValueError("Embedding returned no L2 vector")
+                synced = await self._vector.upsert_l2_knowledge(collection_name, kind, record, vectors[0])
             except Exception as exc:
-                summary.vector_status = "failed"
-                summary.last_sync_error = f"vector: {exc}"
-                summary.last_sync_at = self._clock.now()
-                self._knowledge.save_summary(summary)
-                self._uow.commit()
+                self._mark_summary_sync(record, "failed", f"vector: {exc}")
+                if isinstance(record, Summary):
+                    self._knowledge.save_summary(record)
+                    self._uow.commit()
                 raise
             if not synced:
-                summary.vector_status = "failed"
-                summary.last_sync_error = "vector: upsert returned false"
-                summary.last_sync_at = self._clock.now()
-                self._knowledge.save_summary(summary)
-                self._uow.commit()
+                self._mark_summary_sync(record, "failed", "vector: upsert returned false")
+                if isinstance(record, Summary):
+                    self._knowledge.save_summary(record)
+                    self._uow.commit()
                 return False
-            summary.vector_status = "ready"
-            summary.last_sync_error = None
-            summary.last_sync_at = self._clock.now()
-            self._knowledge.save_summary(summary)
+            self._mark_summary_sync(record, "ready", None)
+            if isinstance(record, Summary):
+                self._knowledge.save_summary(record)
         else:
             raise ValueError(f"Unknown vector_sync kind: {kind}")
 
         self._uow.commit()
         return True
+
+    def _mark_summary_sync(
+        self, record: L2VectorRecord, status: str, error: str | None
+    ) -> None:
+        if isinstance(record, Summary):
+            record.vector_status = status
+            record.last_sync_error = error
+            record.last_sync_at = self._clock.now()

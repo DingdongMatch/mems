@@ -40,14 +40,17 @@ class Settings(BaseSettings):
     SENTENCE_TRANSFORMERS_MODEL: str = "BAAI/bge-small-zh-v1.5"
     OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
     OPENAI_EMBEDDING_API_KEY: SecretStr = SecretStr("")
-    OPENAI_EMBEDDING_BASE_URL: str = ""
+    OPENAI_EMBEDDING_BASE_URL: str = "https://api.openai.com/v1"
+    OPENAI_EMBEDDING_TIMEOUT: float = Field(
+        default=30.0, gt=0, allow_inf_nan=False
+    )
 
-    # LLM. None allows local embedding-only startup; the client validates on use.
+    # LLM. None allows local embedding-only startup without creating a client.
     LLM_PROVIDER: Literal["openai"] | None = None
-    OPENAI_API_KEY: SecretStr = SecretStr("")
-    OPENAI_BASE_URL: str = "https://api.openai.com/v1"
-    OPENAI_MODEL: str = "gpt-4o-mini"
-    OPENAI_TIMEOUT: int = 300
+    OPENAI_LLM_API_KEY: SecretStr = SecretStr("")
+    OPENAI_LLM_BASE_URL: str = "https://api.openai.com/v1"
+    OPENAI_LLM_MODEL: str = "gpt-4o-mini"
+    OPENAI_LLM_TIMEOUT: int = 300
 
     # App
     APP_ENV: Literal["development", "test", "production"] = "development"
@@ -63,6 +66,11 @@ class Settings(BaseSettings):
     LOG_HTTP_BODY_ENABLED: bool = False
     LOG_HTTP_BODY_MAX_CHARS: int = Field(default=2000, ge=0)
     HTTP_REQUEST_MAX_BYTES: int = Field(default=1024 * 1024, ge=1024)
+    QUERY_RETRIEVAL_MODE: Literal["hybrid", "l1_hybrid"] = "hybrid"
+    QUERY_LEXICAL_BACKEND: Literal["indexed", "scan"] = "indexed"
+    QUERY_CANDIDATE_K: int = Field(default=64, ge=1)
+    QUERY_RRF_CONSTANT: int = Field(default=10, ge=1)
+    QUERY_MAX_CONTEXT_CHARS: int = Field(default=32000, ge=1)
     QUERY_MAX_CHARS: int = Field(default=8000, ge=1)
     MEMORY_CONTENT_MAX_CHARS: int = Field(default=32000, ge=1)
     MEMORY_MESSAGE_MAX_COUNT: int = Field(default=100, ge=1)
@@ -89,8 +97,8 @@ class Settings(BaseSettings):
     ARCHIVE_CRON_MINUTE: int = 0
 
     L0_DEFAULT_TTL_SECONDS: int = 1800
-    # Max active L0 snapshots recalled per agent in a query.
-    # 查询时每个 agent 最多召回的活跃 L0 快照数。
+    # L0 snapshot read window; effective window is at least QUERY_CANDIDATE_K/top_k.
+    # L0 快照读取窗口，实际不小于每路有效候选量。
     L0_RECALL_MAX_SNAPSHOTS: int = 10
 
     # L0 Memory Output Pipeline (Redis Stream, disabled by default)
@@ -118,16 +126,19 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_provider_credentials(self) -> "Settings":
         """Require credentials only for the providers selected at runtime."""
-        if self.EMBEDDING_PROVIDER == "openai" and not (
-            self.OPENAI_EMBEDDING_API_KEY.get_secret_value()
-            or self.OPENAI_API_KEY.get_secret_value()
-        ):
-            raise ValueError(
-                "OPENAI_EMBEDDING_API_KEY or OPENAI_API_KEY is required when "
-                "EMBEDDING_PROVIDER=openai"
-            )
-        if self.LLM_PROVIDER == "openai" and not self.OPENAI_API_KEY.get_secret_value():
-            raise ValueError("OPENAI_API_KEY is required when LLM_PROVIDER=openai")
+        if self.EMBEDDING_PROVIDER == "openai":
+            if not self.OPENAI_EMBEDDING_API_KEY.get_secret_value():
+                raise ValueError(
+                    "OPENAI_EMBEDDING_API_KEY is required when "
+                    "EMBEDDING_PROVIDER=openai"
+                )
+            if not self.OPENAI_EMBEDDING_BASE_URL.strip():
+                raise ValueError(
+                    "OPENAI_EMBEDDING_BASE_URL is required when "
+                    "EMBEDDING_PROVIDER=openai"
+                )
+        if self.LLM_PROVIDER == "openai" and not self.OPENAI_LLM_API_KEY.get_secret_value():
+            raise ValueError("OPENAI_LLM_API_KEY is required when LLM_PROVIDER=openai")
         return self
 
 

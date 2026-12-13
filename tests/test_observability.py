@@ -7,8 +7,6 @@ from urllib.parse import parse_qsl
 
 import pytest
 
-from mems.config import settings
-from mems.infrastructure.external import llm_client
 from mems.infrastructure.external.observability import (
     JsonLogFormatter,
     RequestContextMiddleware,
@@ -39,7 +37,7 @@ def http_logs() -> list[dict]:
 def _scope(
     *,
     method: str = "POST",
-    path: str = "/v1/mems/write",
+    path: str = "/v1/memories",
     query: bytes = b"",
     request_headers: list[tuple[bytes, bytes]] | None = None,
 ) -> dict:
@@ -64,6 +62,34 @@ def _receive(*chunks: bytes):
         }
 
     return receive
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", [
+    "/v1/knowledge", "/v1/memories/12", "/v1/memories/search",
+    "/v1/redistillation-runs/35b027b1-d8b8-4b28-bc15-b5f398af3b36",
+])
+async def test_private_resource_reads_never_log_query_or_bodies(http_logs, path):
+    async def app(scope, receive, send):
+        await receive()
+        scope["route"] = SimpleNamespace(path="/private-resource/{id}")
+        await send({"type": "http.response.start", "status": 200, "headers": [
+            (b"content-type", b"application/json"),
+        ]})
+        await send({"type": "http.response.body", "body": b'{"content":"private-result"}'})
+
+    async def send(message):
+        pass
+
+    await RequestContextMiddleware(app, log_bodies=True)(
+        _scope(method="GET", path=path, query=b"user_id=private-owner&namespace=private-path"),
+        _receive(b'{"content":"private-request"}'), send,
+    )
+    serialized = json.dumps(http_logs)
+    for secret in ("private-result", "private-owner", "private-path", "private-request"):
+        assert secret not in serialized
+    assert "request_body" not in http_logs[-1]
+    assert "response_body" not in http_logs[-1]
 
 
 def test_json_formatter_includes_correlation_and_safe_fields() -> None:
@@ -151,59 +177,6 @@ async def test_request_middleware_adds_and_logs_request_id() -> None:
     assert observed[-1]["request_id"] == request_id
     assert observed[-1]["status_code"] == 204
     assert observed[-1]["event"] == "http.request.completed"
-
-
-@pytest.mark.asyncio
-async def test_openai_adapter_preserves_model_json_mode_and_request_options(
-    monkeypatch,
-) -> None:
-    calls: dict = {}
-
-    class FakeCompletions:
-        async def create(self, **kwargs):
-            calls.update(kwargs)
-            message = SimpleNamespace(content='{"ok": true}')
-            choice = SimpleNamespace(message=message)
-            return SimpleNamespace(choices=[choice])
-
-    fake_client = SimpleNamespace(chat=SimpleNamespace(completions=FakeCompletions()))
-
-    monkeypatch.setattr(llm_client, "get_llm_client", lambda: fake_client)
-    messages = [{"role": "user", "content": "memory input"}]
-    response = await llm_client.chat(
-        messages,
-        model="custom-model",
-        temperature=0.1,
-        json_mode=True,
-    )
-
-    assert response == '{"ok": true}'
-    assert calls == {
-        "model": "custom-model",
-        "messages": messages,
-        "temperature": 0.1,
-        "response_format": {"type": "json_object"},
-    }
-
-
-def test_openai_client_uses_configured_credentials_and_endpoint(monkeypatch) -> None:
-    calls: dict = {}
-
-    def fake_async_openai(**kwargs):
-        calls.update(kwargs)
-        return object()
-
-    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
-    monkeypatch.setattr(llm_client, "_client", None)
-    monkeypatch.setattr(llm_client, "AsyncOpenAI", fake_async_openai)
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-openai-key")
-    monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://llm.example/v1")
-    monkeypatch.setattr(settings, "OPENAI_TIMEOUT", 42)
-    llm_client.get_llm_client()
-
-    assert calls["api_key"] == "test-openai-key"
-    assert calls["base_url"] == "https://llm.example/v1"
-    assert calls["timeout"] == 42.0
 
 
 @pytest.mark.asyncio
@@ -430,7 +403,7 @@ async def test_request_middleware_redacts_query_and_logs_route_template(
     http_logs,
 ) -> None:
     request_payload = b'{"content":"hello"}'
-    raw_path = "/v1/mems/write/private-path"
+    raw_path = "/testing/items/private-path"
     query = (
         "access_token=query-secret&q=hello+world&"
         "%EF%BC%B0%EF%BC%A1%EF%BC%B3%EF%BC%B3%EF%BC%B7%EF%BC%AF%EF%BC%B2%EF%BC%A4=unicode-secret"
@@ -445,7 +418,7 @@ async def test_request_middleware_redacts_query_and_logs_route_template(
         pass
 
     scope = _scope(path=raw_path, query=query.encode("ascii"))
-    scope["route"] = SimpleNamespace(path="/v1/mems/write")
+    scope["route"] = SimpleNamespace(path="/testing/items/{item_id}")
     await RequestContextMiddleware(app, log_bodies=True)(
         scope,
         _receive(request_payload),
@@ -455,7 +428,7 @@ async def test_request_middleware_redacts_query_and_logs_route_template(
     started = http_logs[0]
     completed = http_logs[-1]
     assert started["operation"] == "http_request"
-    assert completed["operation"] == "/v1/mems/write"
+    assert completed["operation"] == "/testing/items/{item_id}"
     assert raw_path not in json.dumps(http_logs)
     assert "query-secret" not in json.dumps(completed)
     assert "unicode-secret" not in json.dumps(completed)
@@ -567,11 +540,3 @@ def test_json_formatter_reads_body_fields_from_record_only() -> None:
     with bind_log_context(request_body="from-context"):
         result = json.loads(JsonLogFormatter().format(record))
     assert result["request_body"] == "from-record"
-
-
-def test_llm_provider_gate_applies_to_cached_client(monkeypatch):
-    monkeypatch.setattr(settings, "LLM_PROVIDER", None)
-    monkeypatch.setattr(llm_client, "_client", object())
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "embedding-only-key")
-    with pytest.raises(ValueError, match="LLM_PROVIDER is disabled"):
-        llm_client.get_llm_client()

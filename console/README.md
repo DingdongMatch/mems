@@ -8,6 +8,7 @@
 
 ~~~bash
 docker compose up -d
+uv run python scripts/init_db.py
 uv run python -m mems.main
 ~~~
 

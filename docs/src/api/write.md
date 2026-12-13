@@ -1,10 +1,10 @@
-# `POST /v1/mems/write` — Remember
+# Remember and Read a Memory
 
 ## Endpoint
 
 | Item | Value |
 | --- | --- |
-| URI | `/v1/mems/write` |
+| URI | `/v1/memories` |
 | Method | `POST` |
 | Content-Type | `application/json` |
 | Default Base URL | `http://localhost:8210` |
@@ -71,7 +71,7 @@ both          → content becomes the memory text; messages are kept as structur
 ```
 
 ```bash
-curl -X POST http://localhost:8210/v1/mems/write \
+curl -X POST http://localhost:8210/v1/memories \
   -H "Content-Type: application/json" \
   -d '{
     "tenant_id": "tenant-001",
@@ -85,10 +85,13 @@ curl -X POST http://localhost:8210/v1/mems/write \
 
 ## Response
 
-### HTTP 200
+### HTTP 201
+
+`Location` identifies the created resource: `GET /v1/memories/{id}` with the exact identity and namespace query parameters. The response adds `id` and retains `l1_id`.
 
 ```json
 {
+  "id": 101,
   "success": true,
   "tenant_id": "tenant-001",
   "user_id": "user-001",
@@ -112,6 +115,7 @@ curl -X POST http://localhost:8210/v1/mems/write \
 
 | Field | Type | Meaning |
 | --- | --- | --- |
+| `id` | number | created memory resource ID, equal to `l1_id` |
 | `success` | boolean | whether the request was handled successfully |
 | `tenant_id` / `user_id` / `agent_id` / `session_id` | string \| null | echoed identity fields |
 | `namespace` | string[] | caller's namespace path echoed by the service |
@@ -120,7 +124,7 @@ curl -X POST http://localhost:8210/v1/mems/write \
 | `messages` | array | structured messages from this request (not the merged full buffer) |
 | `appended_count` | number | number of messages appended by this request |
 | `persisted_to_l1` | boolean | whether the L1 master record was persisted |
-| `hot_cache_written` | boolean | whether the L0 cache update succeeded; false still returns HTTP 200 when L1 is durable |
+| `hot_cache_written` | boolean | whether the L0 cache update succeeded; false still returns HTTP 201 when L1 is durable |
 | `l1_id` | number \| null | id of the new L1 record |
 | `message` | string | human-readable result message |
 
@@ -133,20 +137,7 @@ send the complete internal value. The caller application authorizes the project
 before supplying its stable identifier. Omitting the field selects the default
 partition for the identity.
 
-### 1. L0 hot snapshot
-
-L0 is updated only after the L1 transaction commits. Its key is composed from
-identity + `session_id`; an Identity-level sorted index bounds recall reads.
-- when a snapshot already exists for the same session, new messages are
-  **appended**; once the short-term buffer exceeds 20 messages, the oldest are
-  dropped (`DEFAULT_CONTEXT_WINDOW`);
-- appending preserves the remaining TTL of the existing snapshot; a new session
-  expires according to `ttl_seconds`;
-- the snapshot `content` (memory text) becomes this request's `content` or the
-  folded new messages; the short-term buffer appends new messages and trims the
-  oldest.
-
-### 2. L1 master record
+### 1. L1 master record
 
 This is the primary persistence step and happens before L0.
 
@@ -156,6 +147,19 @@ This is the primary persistence step and happens before L0.
   replica) and the distillation-trigger event;
 - L1 records have no TTL; aging is handled by archiving (default: L3 JSONL after
   30 days).
+
+### 2. L0 hot snapshot
+
+L0 is updated only after the L1 transaction commits. Its key is composed from
+identity + namespace + `session_id`; an Identity-level sorted index bounds recall reads.
+- when a snapshot already exists for the same session, new messages are
+  **appended**; once the short-term buffer exceeds 20 messages, the oldest are
+  dropped (`DEFAULT_CONTEXT_WINDOW`);
+- appending preserves the remaining TTL of the existing snapshot; a new session
+  expires according to `ttl_seconds`;
+- the snapshot `content` (memory text) becomes this request's `content` or the
+  folded new messages; the short-term buffer appends new messages and trims the
+  oldest.
 
 ### 3. Distillation triggers
 
@@ -168,11 +172,24 @@ otherwise
         records reach DISTILL_THRESHOLD (default 100)
 ```
 
-Distillation is asynchronous: when `POST /v1/mems/write` returns, L2 does not
+Distillation is asynchronous: when `POST /v1/memories` returns, L2 does not
 exist yet — wait for the outbox worker to consume the event. When the LLM is not
 configured, distillation is silently skipped (the current implementation emits
 neither a log line nor an API-visible message), and the write itself is
 unaffected.
+
+## Read a memory
+
+`GET /v1/memories/{memory_id}` accepts the write's identity and namespace as query parameters; repeat namespace for each segment. The write response Location already contains the exact partition and can be followed directly.
+
+```bash
+curl -G http://localhost:8210/v1/memories/101 \
+  --data-urlencode 'tenant_id=tenant-001' \
+  --data-urlencode 'user_id=user-001' \
+  --data-urlencode 'agent_id=agent-001'
+```
+
+HTTP 200 returns id, identity, namespace, session_id, content, messages, importance_score, is_archived, and created_at. Archived records remain readable. An absent resource or mismatched partition returns 404. Internal vector IDs and raw exceptions are excluded; read failures return a generic 500.
 
 ## Errors
 
@@ -186,7 +203,7 @@ unaffected.
 | field/body limits exceeded | `413` / `422` | body byte limit returns 413; field limits return 422 |
 | internal database/service exception | `500` | generic error with a correlated request id |
 
-> When Redis is unavailable after L1 commits, the request still returns HTTP 200
+> When Redis is unavailable after L1 commits, the request still returns HTTP 201
 > with `persisted_to_l1=true`, `hot_cache_written=false`, and `appended_count=0`.
 > A database failure never writes L0.
 

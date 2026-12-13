@@ -122,7 +122,7 @@ def test_archived_vectors_are_deleted_durably_and_do_not_starve_recall(test_app,
         assert all(item.event_type == OutboxEventType.VECTOR_DELETE for item in pending)
 
     with TestClient(app) as client:
-        response = client.post("/v1/mems/query", json={
+        response = client.post("/v1/memories/search", json={
             "agent_id": identity.agent_id, "query": "Python", "top_k": 1,
         })
         assert response.status_code == 200

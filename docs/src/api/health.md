@@ -54,3 +54,5 @@ This endpoint normally returns 200 even when dependency components are
 unavailable, because it performs no component probing. In production, if you
 want to route traffic only after dependencies are ready, use `/status` to
 inspect each component's health.
+
+The version is a development build identifier, not an indication of a stable release.

@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional, cast
 
-from sqlalchemy import update
+from sqlalchemy import tuple_, update
 from sqlalchemy.orm.exc import StaleDataError
 from sqlmodel import select
 
 from mems.domain.identity import MemoryIdentity
+from mems.domain.knowledge import DistillSource
 from mems.domain.memory import EpisodicMemory
 from mems.infrastructure.persistence import models
 from mems.infrastructure.persistence.mappers import (
@@ -21,17 +22,31 @@ from mems.infrastructure.persistence.repositories.base import (
     apply_identity_filter,
 )
 
+from mems.infrastructure.persistence.lexical import sync_projection
+
 orm = cast(Any, models)
 
 
 class SqlEpisodicRepository(SqlRepository):
     """SQLModel-backed L1 episodic repository."""
 
+    def get(self, memory_id: int, identity: MemoryIdentity) -> EpisodicMemory | None:
+        model = orm.MemsL1Episodic
+        row = self._session.exec(select(model).where(
+            model.id == memory_id,
+            model.tenant_id.is_not_distinct_from(identity.tenant_id),
+            model.user_id.is_not_distinct_from(identity.user_id),
+            model.agent_id == identity.agent_id,
+            model.namespace == identity.namespace_key,
+        )).first()
+        return episodic_from_orm(row) if row is not None else None
+
     def add(self, memory: EpisodicMemory) -> Optional[int]:
         row = orm.MemsL1Episodic()
         episodic_to_orm(memory, row)
         self._session.add(row)
         self._session.flush()
+        sync_projection(self._session, "l1", row)
         memory.id = row.id
         if hasattr(memory, "version"):
             setattr(memory, "version", getattr(row, "version", 1))
@@ -63,6 +78,8 @@ class SqlEpisodicRepository(SqlRepository):
             )
         if hasattr(memory, "version"):
             setattr(memory, "version", expected_version + 1)
+        candidate.id = memory.id
+        sync_projection(self._session, "l1", candidate)
         self._session.expire(row)
 
     def get_by_vector_ids(
@@ -234,3 +251,15 @@ class SqlEpisodicRepository(SqlRepository):
         from sqlalchemy import func
 
         return int(self._session.exec(select(func.count()).select_from(statement.subquery())).one())
+
+    def previous_sources(self, source: DistillSource, limit: int) -> list[DistillSource]:
+        if not source.session_id:
+            return []
+        m = orm.MemsL1Episodic
+        query = select(m).where(
+            m.tenant_id.is_not_distinct_from(source.tenant_id),
+            m.user_id.is_not_distinct_from(source.user_id), m.agent_id == source.agent_id,
+            m.namespace == source.identity.namespace_key, m.session_id == source.session_id,
+            tuple_(m.created_at, m.id) < (source.created_at, source.source_id),
+        ).order_by(m.created_at.desc(), m.id.desc()).limit(limit)
+        return [DistillSource.from_episodic(episodic_from_orm(r)) for r in self._session.exec(query).all()]

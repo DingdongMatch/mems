@@ -1,10 +1,10 @@
-# `POST /v1/mems/query` — Recall
+# Recall Memories
 
 ## Endpoint
 
 | Item | Value |
 | --- | --- |
-| URI | `/v1/mems/query` |
+| URI | `/v1/memories/search` |
 | Method | `POST` |
 | Content-Type | `application/json` |
 | Default Base URL | `http://localhost:8210` |
@@ -13,6 +13,9 @@ Recall memories across L0 hot snapshots, active L1 episodic records, and L2
 distilled knowledge. Mems returns **Memory Candidates**; deciding whether they
 enter the context and how to present them belongs to the caller. Mems does not
 manage session context.
+
+For structured profile and summary browsing without a search question, use
+[Read L2 Knowledge](/api/knowledge-read).
 
 ## Request Parameters
 
@@ -26,6 +29,7 @@ The request body is JSON:
 | `user_id` | string | no | `null` | — | user hard boundary; pass it explicitly in multi-user scenarios |
 | `namespace` | string[] | no | `[]` | up to 16 non-empty segments, each at most 128 chars | generic caller context for an exact storage partition |
 | `top_k` | number | no | `5` | 1-100 | maximum number of candidates returned |
+| `max_context_chars` | integer or null | no | server cap (default `32000`) | positive, within server cap | whole-record content budget including two newlines between records |
 
 The canonical JSON key combining identity and namespace (including version labels and separators) must fit within **512 UTF-8 bytes**. Larger partitions return HTTP 422. This also applies to the default partition when namespace is omitted.
 
@@ -36,7 +40,7 @@ accept the following fields (semantics in the
 [Memory Recall Protocol](/introduction/memory-recall-protocol)):
 
 - `session_id`: write-side provenance; not a recall filter or isolation field;
-- `memory_types`: source filter, planned; recall currently always spans
+- `memory_types`: source filter, planned; the default server mode spans
   L0/L1/L2;
 - `time_range`: time range for archived L3 recall, planned;
 - `state` / `messages` / `system_prompt` / `current_plan` / `tools` and other
@@ -56,7 +60,7 @@ accept the following fields (semantics in the
 ```
 
 ```bash
-curl -X POST http://localhost:8210/v1/mems/query \
+curl -X POST http://localhost:8210/v1/memories/search \
   -H "Content-Type: application/json" \
   -d '{
     "tenant_id": "tenant-001",
@@ -77,8 +81,8 @@ curl -X POST http://localhost:8210/v1/mems/query \
   "results": [
     {
       "source": "l2_profile",
-      "content": "like language Java",
-      "score": 1.18,
+      "content": "category: like\nkey: language\nvalue: Java",
+      "score": 1.0,
       "source_l1_ids": [102, 231],
       "created_at": "2026-04-01T10:00:00Z",
       "tenant_id": "tenant-001",
@@ -87,7 +91,7 @@ curl -X POST http://localhost:8210/v1/mems/query \
     {
       "source": "l1_episodic",
       "content": "user: I previously wrote an order system in Java\nassistant: Noted.",
-      "score": 1.02,
+      "score": 0.8,
       "source_l1_ids": [102],
       "session_id": "session-007",
       "created_at": "2026-03-20T08:00:00Z",
@@ -113,7 +117,7 @@ curl -X POST http://localhost:8210/v1/mems/query \
 | --- | --- | --- |
 | `source` | string | origin: `l0_hot` / `l1_episodic` / `l2_profile` / `l2_fact` / `l2_event` / `l2_summary` |
 | `content` | string | readable memory text |
-| `score` | number | composite ranking score; composition varies by source; meaningful only within this recall |
+| `score` | number | normalized RRF and optional overlap penalty; meaningful only within this recall |
 | `created_at` | string \| null | time context; absent for L0; for L2 Profile/Fact it is actually `last_verified_at` (see below) |
 | `source_l1_ids` | number[] | evidence chain: L1 record ids backing this memory (L2 results for traceability; L1 results usually their own id) |
 | `session_id` | string \| null | source session; only L0/L1 results carry a value |
@@ -135,51 +139,66 @@ queries.
 | --- | --- | --- |
 | `l0_hot` | memory text of the active session snapshot | none (not returned) |
 | `l1_episodic` | original memory text (written `content` or folded messages) | record creation time |
-| `l2_profile` | profile text (category/key/value joined) | `last_verified_at` |
+| `l2_profile` | labeled subject/category/key/value fields | `last_verified_at` |
 | `l2_fact` | fact text (subject/predicate/object joined) | `last_verified_at` |
-| `l2_event` | event text | event record time |
+| `l2_event` | labeled subject/action/object/time_hint fields | record creation, not occurrence time |
 | `l2_summary` | summary content | summary creation time |
 
 ## Retrieval Behavior
 
-### Current Recall Scope
+All routes exactly match tenant, user, agent and canonical namespace, including
+NULL identity values. Candidate count is independent of output count: each route
+obtains `max(QUERY_CANDIDATE_K, top_k)` records (default 64) before fusion.
 
-```text
-L0: active Redis snapshots → lexical overlap
-L1: Qdrant vector recall over active (non-archived) L1 records
-L2: Profile/Fact/Event go through SQL candidates + lexical/factor ranking;
-    Summary goes through Qdrant vector recall
-```
+- L1 combines vector and exact BM25 rankings using equal-weight Reciprocal Rank
+  Fusion (RRF), `sum(1 / (10 + rank))` by default.
+- L2 first fuses BM25 over all active profiles/facts, events and summaries,
+  vectors for every L2 knowledge type, and complete entity matches. It then becomes **one** global
+  route alongside L1 vector, L1 BM25 and L0 BM25. There is no recent-80 prefilter.
+  Confidence, importance, intent, verification decay and recency add no points.
+- L2 vectors are query candidates only: each hit is resolved back to the current
+  SQL row under the exact tenant/user/agent/namespace, and inactive profiles or
+  facts are excluded. Outbox synchronization is eventually consistent; new L2 records enqueue
+  vector synchronization as part of their transaction.
+- Event `time_hint` is searchable and returned in content. `created_at` remains
+  record creation time, **not** event occurrence time.
+- Entities come from explicit named subjects in profiles/facts/events and fact objects: NFKC, case
+  folding, normalized whitespace, word boundaries and generic-pronoun exclusions.
+  Candidate terms are indexed, followed by complete entity verification. There
+  are no aliases, inferred entities, models or relationship traversal.
+- One query embedding serves parallel L1 and L2 vector routes. Legacy L1 payloads without
+  `memory_type` work. SQL removes orphan/archived vectors; bounded paging fills
+  quotas where possible. Vector ties use UUID; lexical/fusion ties use type/ID.
+- Exact record/text duplicates are removed; ties prefer durable records. Removed
+  provenance never merges. Complementary text sharing sources remains. Hybrid
+  selection normalizes fused scores by the candidate-pool maximum, then subtracts
+  `0.15 × maximum source-set Jaccard` against selected results. L1-only mode has
+  no overlap penalty. There is no automatic L2 source fetch.
 
-Behavior details:
+`max_context_chars` counts Python Unicode code points in content joined with two
+newlines, excluding metadata. Omitted/null uses the server cap. Selection keeps
+whole records in rank order, skips records that do not fit and continues. It
+never truncates text; an empty result is valid. `total` is the actual count after
+deduplication and budget selection. Characters and UTF-8 bytes are not model
+tokens. Scores are ranking signals, not probabilities or factual correctness.
 
-- archived L1 (L3) is excluded from online recall by default; archive recall
-  requires an explicit `time_range` (planned);
-- vector search and L2 SQL candidates each have internal candidate caps; the
-  final unified ranking truncates to `top_k`;
-- L0 snapshots are stored per session; a recall sees each active session
-  snapshot of the agent (returned only when there is lexical overlap). An
-  Identity-level Redis sorted index bounds candidate reads instead of scanning
-  every matching snapshot;
-- in multi-user scenarios, pass the intended `user_id` and applicable
-  `tenant_id`; omitted values select a dedicated null partition, not a wildcard
-  (see [Identity Model](/integration/identity-model)).
+### Server modes and PostgreSQL lexical index
 
-### score Composition
+`QUERY_RETRIEVAL_MODE=hybrid` is default; `l1_hybrid` restricts recall to L1 vector
++ BM25. `QUERY_LEXICAL_BACKEND=indexed` uses a transactional derived projection
+and native GIN arrays. Incomplete or version-mismatched indexes explicitly fall
+back to scan; `QUERY_LEXICAL_BACKEND=scan` is the reference and operational rollback.
+These are server settings, not request fields.
 
-`score` is a ranking score — not a probability and not factual correctness:
-
-| source | factors |
-| --- | --- |
-| `l0_hot` | lexical overlap |
-| `l1_episodic` | vector similarity + lexical overlap + intent bonus + freshness |
-| `l2_profile` / `l2_fact` | confidence + lexical overlap (multiplied by verification decay first) + intent bonus + freshness |
-| `l2_event` | importance + lexical overlap + intent bonus + freshness |
-| `l2_summary` | lexical overlap / vector similarity (multiplied by verification decay first) + intent bonus + freshness |
-
-Each source base is normalized to 0-1 before intent/freshness bonuses are added,
-so the final value can exceed 1. Weights are an internal implementation detail
-and may change. See [MRP 4.3](/introduction/memory-recall-protocol).
+Exact BM25 uses ASCII whole words and contiguous CJK bigrams, document term
+frequency and unique query terms (`k1=1.2, b=0.75`). L1 and effective L2 are
+separate corpora. OR matches are scored before limiting candidates. All eligible
+documents, including zero-token documents, count toward N and average length.
+Readiness, statistics, DF and scores share one SQL statement snapshot; business
+bodies/provenance are hydrated afterward. This targets at most 10,000 records in
+one exact identity/namespace partition. Metadata aggregation still examines the
+scoped corpus; frequent terms may score many matches.
+See [Lexical index behavior](/development/lexical-index).
 
 ## Errors
 
@@ -189,6 +208,7 @@ and may change. See [MRP 4.3](/introduction/memory-recall-protocol).
 | `query` is blank or exceeds `QUERY_MAX_CHARS` | `422` | rejected after server-side trimming |
 | request body exceeds `HTTP_REQUEST_MAX_BYTES` | `413` | hard byte limit applies before JSON parsing |
 | `top_k` outside 1-100 | `422` | validation failed |
+| non-positive/excessive `max_context_chars` | `422` | budget validation failed |
 | internal service exception | `500` | generic internal-error response; diagnostic details are logged server-side |
 
 > Redis failures skip L0 while durable L1/L2 recall continues. Embedding or
@@ -205,7 +225,6 @@ do not consume the initial candidate window.
 - Query returns candidates; context assembly, prompt construction, and final
   memory selection belong to the caller;
 - use `source_l1_ids` to trace back to L1 originals when presenting evidence;
-- the same content may appear both in L0 (hot snapshot) and L1 (master record);
-  deduplicate as needed on your side;
+- exact returned text is deduplicated across hot and persistent sources;
 - there is no built-in auth header today; enforce authentication at the gateway
   layer.

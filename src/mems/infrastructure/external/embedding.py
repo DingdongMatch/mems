@@ -137,19 +137,17 @@ def get_embedding_provider() -> EmbeddingProvider:
     if settings.EMBEDDING_PROVIDER == "sentence-transformers":
         return SentenceTransformersProvider(settings.SENTENCE_TRANSFORMERS_MODEL)
     if settings.EMBEDDING_PROVIDER == "openai":
-        api_key = _secret_text(settings.OPENAI_EMBEDDING_API_KEY) or _secret_text(
-            settings.OPENAI_API_KEY
-        )
+        api_key = _secret_text(settings.OPENAI_EMBEDDING_API_KEY)
         if not api_key:
             raise ValueError(
-                "OPENAI_EMBEDDING_API_KEY or OPENAI_API_KEY is required when "
+                "OPENAI_EMBEDDING_API_KEY is required when "
                 "using openai embedding provider"
             )
         return OpenAIEmbeddingProvider(
             api_key,
             settings.OPENAI_EMBEDDING_MODEL,
-            settings.OPENAI_EMBEDDING_BASE_URL or settings.OPENAI_BASE_URL,
-            timeout=float(settings.OPENAI_TIMEOUT),
+            settings.OPENAI_EMBEDDING_BASE_URL,
+            timeout=settings.OPENAI_EMBEDDING_TIMEOUT,
         )
     raise ValueError(f"Unknown EMBEDDING_PROVIDER: {settings.EMBEDDING_PROVIDER}")
 

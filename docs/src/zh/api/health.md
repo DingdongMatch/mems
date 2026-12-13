@@ -1,12 +1,12 @@
-# Health — 健康检查
+# 健康检查
 
-## Endpoint
+## 接口
 
 | 项 | 值 |
 | --- | --- |
 | URI | `/v1/mems/health` |
 | 方法 | `GET` |
-| 默认 Base URL | `http://localhost:8210` |
+| 默认地址 | `http://localhost:8210` |
 
 轻量存活（liveness）探针，适合：
 
@@ -51,3 +51,5 @@ curl http://localhost:8210/v1/mems/health
 
 即使依赖组件不可用，该端点通常仍返回 200——它不执行组件探测。生产环境如需
 「依赖就绪才放流量」，应改用 `/status` 判断各组件健康。
+
+version 是当前开发构建标识，不表示已发布稳定版本。

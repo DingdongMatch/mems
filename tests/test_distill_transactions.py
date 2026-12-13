@@ -52,8 +52,9 @@ class PayloadLLM:
         temperature=0.7,
         json_mode=False,
     ) -> str:
-        _ = (messages, model, temperature, json_mode)
-        return json.dumps(self._payload, ensure_ascii=False)
+        from tests.v2_fixtures import wire_fixture
+
+        return json.dumps(wire_fixture(self._payload, messages), ensure_ascii=False)
 
 
 def _identity(agent_id: str) -> MemoryIdentity:
@@ -108,7 +109,7 @@ def _service(
 
 def test_distill_rolls_back_partial_l2_and_leaves_source_pending(test_app, monkeypatch):
     _, engine, _, _ = test_app
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "OPENAI_LLM_API_KEY", "test-key")
     payload = {
         "profile_updates": [
             {"category": "like", "key": "language", "value": "Python"},
@@ -140,7 +141,7 @@ def test_distill_rolls_back_partial_l2_and_leaves_source_pending(test_app, monke
         uow.commit()
 
     with Session(engine) as session:
-        assert session.exec(select(orm.MemsL2ProfileItem)).all() == []
+        assert session.exec(select(orm.MemsL2Profile)).all() == []
         source = session.get(orm.MemsL1Episodic, memory_id)
         assert source is not None
         assert source.is_distilled is False
@@ -173,7 +174,7 @@ def test_finalize_failure_rolls_back_l2_and_source_update(
         uow.commit()
 
     with Session(engine) as session:
-        assert session.exec(select(orm.MemsL2ProfileItem)).all() == []
+        assert session.exec(select(orm.MemsL2Profile)).all() == []
         assert session.exec(select(orm.MemsL2Summary)).all() == []
         assert session.exec(select(orm.MemsOutbox)).all() == []
         source = session.get(orm.MemsL1Episodic, memory_id)
@@ -415,7 +416,7 @@ def test_concurrent_profile_reconciliation_retries_unique_conflict(test_app):
                 agent_id=identity.agent_id,
                 session_id=identity.session_id,
                 namespace=identity.namespace_key,
-                content="The user strongly prefers a backend language.",
+                content="I strongly prefer Python and Rust as a backend language.",
                 source_id=source_id,
                 created_at=NOW,
             )
@@ -429,8 +430,8 @@ def test_concurrent_profile_reconciliation_retries_unique_conflict(test_app):
 
     with Session(engine) as session:
         rows = session.exec(
-            select(orm.MemsL2ProfileItem).where(
-                orm.MemsL2ProfileItem.agent_id == identity.agent_id
+            select(orm.MemsL2Profile).where(
+                orm.MemsL2Profile.agent_id == identity.agent_id
             )
         ).all()
         active = [row for row in rows if row.status == "active"]
@@ -449,7 +450,7 @@ def test_concurrent_single_value_facts_are_serialized(test_app):
             "facts": [
                 {
                     "subject": "user",
-                    "relation": "主要使用",
+                    "relation": "primary_tool",
                     "object": value,
                     "confidence": 0.9,
                 }
@@ -463,7 +464,7 @@ def test_concurrent_single_value_facts_are_serialized(test_app):
                 agent_id=identity.agent_id,
                 session_id=identity.session_id,
                 namespace=identity.namespace_key,
-                content="The user mainly uses one backend language.",
+                content="I mainly use Python or Rust as one backend language.",
                 source_id=201 if value == "Python" else 202,
                 created_at=NOW,
             )
@@ -497,7 +498,7 @@ def test_reconcile_fact_supersedes_all_conflicts_and_creates_one_fact(test_app):
                 agent_id=identity.agent_id,
                 namespace=identity.namespace_key,
                 subject="user",
-                predicate="主要使用",
+                predicate="primary_tool",
                 object=value,
                 version=version,
                 first_seen_at=NOW,
@@ -508,7 +509,7 @@ def test_reconcile_fact_supersedes_all_conflicts_and_creates_one_fact(test_app):
 
         result = ReconciliationService(repos.knowledge, FixedClock()).reconcile_fact(
             identity,
-            DistillFactItem(subject="user", relation="主要使用", object="D", confidence=0.9),
+            DistillFactItem(subject="user", relation="primary_tool", object="D", confidence=0.9),
             99,
         )
         assert result == (1, 3)
@@ -549,7 +550,7 @@ def test_empty_or_unrecognized_llm_response_is_retried_not_finalized(test_app, r
         assert result.distilled_count == 0
         assert llm.calls == 2
         assert not session.get(orm.MemsL1Episodic, source_id).is_distilled
-        assert not session.exec(select(orm.MemsL2ProfileItem)).all()
+        assert not session.exec(select(orm.MemsL2Profile)).all()
 
 
 def test_explicit_empty_extraction_can_finalize_source(test_app):
@@ -577,7 +578,7 @@ def test_reconciliation_uses_source_time_not_importance_or_processing_time(test_
         repos = build_repositories(session)
         sources = []
         for value, timestamp in [("Python", old), ("Rust", NOW)]:
-            memory = _memory(identity.agent_id, f"I use {value}")
+            memory = _memory(identity.agent_id, f"I mainly use {value}")
             memory.created_at = timestamp
             repos.episodic.add(memory)
             sources.append(memory)
@@ -588,7 +589,7 @@ def test_reconciliation_uses_source_time_not_importance_or_processing_time(test_
                 category="tech", key="primary", value=value,
             ), memory.id, memory.created_at)
             reconcile.reconcile_fact(identity, DistillFactItem(
-                subject="user", relation="主要使用", object=value,
+                subject="user", relation="primary_tool", object=value,
             ), memory.id, memory.created_at)
         session.commit()
         assert [item.value for item in repos.knowledge.list_active_profiles(identity)] == ["Rust"]
@@ -619,7 +620,7 @@ def test_distill_batch_keeps_newer_values_when_importance_reorders_sources(test_
     with Session(engine) as session:
         repos = build_repositories(session)
         for value, days_old, importance in [("Python", 10, 0.5), ("Rust", 0, 0.9)]:
-            memory = _memory(identity.agent_id, f"I use {value}")
+            memory = _memory(identity.agent_id, f"I mainly use {value}")
             memory.created_at = NOW - timedelta(days=days_old)
             memory.importance_score = importance
             repos.episodic.add(memory)
@@ -628,11 +629,13 @@ def test_distill_batch_keeps_newer_values_when_importance_reorders_sources(test_
 
         class SourceLLM:
             async def chat(self, messages, **kwargs):
-                value = "Rust" if "Rust" in messages[-1]["content"] else "Python"
-                return json.dumps({
+                from mems.domain.services.extraction import decode_input
+                from tests.v2_fixtures import wire_fixture
+                value = "Rust" if "Rust" in decode_input(messages)["primary"]["text"] else "Python"
+                return json.dumps(wire_fixture({
                     "profile_updates": [{"category": "tech", "key": "primary", "value": value}],
-                    "facts": [{"subject": "user", "relation": "主要使用", "object": value}],
-                })
+                    "facts": [{"subject": "user", "relation": "primary_tool", "object": value}],
+                }, messages))
 
         service._llm = SourceLLM()
         response = asyncio.run(service.distill(

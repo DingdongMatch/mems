@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import { Card, Col, Input, List, Row, Space, Tag, Typography } from "antd";
+import { Card, Col, Input, List, Row, Segmented, Space, Tag, Typography } from "antd";
 import { consoleApi, formatTime } from "../api/client";
 import {
   CursorControls,
@@ -105,12 +105,13 @@ export function ProfilesPage() {
 
 function ProfileDetail({ agent }: { agent: AgentProfile }) {
   const pages = useCursor();
+  const [kind, setKind] = useState<"summary" | "profile">("summary");
   const knowledge = useQuery({
-    queryKey: ["console", "knowledge", agent.key, pages.cursor],
+    queryKey: ["console", "knowledge", agent.key, kind, pages.cursor],
     queryFn: () =>
       consoleApi.getAgentKnowledge(agent, {
         cursor: pages.cursor,
-        type: "summary",
+        type: kind,
         limit: 10,
       }),
   });
@@ -121,7 +122,8 @@ function ProfileDetail({ agent }: { agent: AgentProfile }) {
           <Typography.Title level={4}>{agent.name}</Typography.Title>
           <Typography.Text type="secondary">{agent.scope}</Typography.Text>
         </div>
-        <Tag>L2 摘要</Tag>
+        <Segmented value={kind} options={[{label: "摘要", value: "summary"}, {label: "画像", value: "profile"}]}
+          onChange={(value) => { if (value === "profile" || value === "summary") { pages.reset(); setKind(value); } }} />
       </div>
       <Space wrap className="summary-tags">
         <Tag>摘要 {agent.summaryCount} 条</Tag>
@@ -132,17 +134,19 @@ function ProfileDetail({ agent }: { agent: AgentProfile }) {
         <List
           dataSource={knowledge.data?.items ?? []}
           locale={{
-            emptyText: <EmptyData description="该 identity 暂无 L2 长期摘要" />,
+            emptyText: <EmptyData description="该 identity 暂无所选类型的 L2 记忆" />,
           }}
           renderItem={(item) => (
             <List.Item>
               <div className="knowledge-item">
                 <Typography.Text type="secondary">
-                  L2 summary #{item.id}
+                  L2 {item.kind} #{item.id}
                   {item.version == null
                     ? " · 摘要模型未记录版本号"
                     : " · v" + item.version}
                 </Typography.Text>
+                {item.kind === "profile" && <Tag>{item.subject_kind === "named"
+                  ? item.subject : item.subject_kind === "owner" ? "当前所有者" : "历史主体未知"}</Tag>}
                 <Typography.Paragraph>{item.summary}</Typography.Paragraph>
                 <Typography.Text type="secondary">来源 L1 ID</Typography.Text>
                 <div className="source-list">

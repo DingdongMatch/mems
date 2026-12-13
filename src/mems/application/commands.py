@@ -6,11 +6,75 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, Generic, List, Literal, Optional, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from mems.domain.services.ranking import ScoredMemory
+
+
+class KnowledgePageOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit: int = Field(default=100, ge=1, le=100)
+    cursor: str | None = Field(default=None, min_length=1, max_length=4096)
+
+
+class SummaryPageOptions(KnowledgePageOptions):
+    limit: int = Field(default=10, ge=1, le=100)
+
+
+class ReadKnowledgeCommand(BaseModel):
+    tenant_id: str | None = None
+    user_id: str
+    agent_id: str
+    namespace: list[str] = Field(default_factory=list)
+    include: list[Literal["profiles", "summaries"]] = Field(
+        default=["profiles", "summaries"]
+    )
+    profiles: KnowledgePageOptions = Field(default_factory=KnowledgePageOptions)
+    summaries: SummaryPageOptions = Field(default_factory=SummaryPageOptions)
+
+
+class KnowledgeProfileItem(BaseModel):
+    subject_kind: str = "legacy_unknown"
+    subject: str | None = None
+    id: int
+    category: str
+    key: str
+    value: str
+    confidence: float
+    version: int
+    first_seen_at: datetime
+    last_verified_at: datetime
+    source_l1_ids: list[int]
+
+
+class KnowledgeSummaryItem(BaseModel):
+    id: int
+    summary_type: str
+    content: str
+    created_at: datetime
+    last_verified_at: datetime
+    source_l1_ids: list[int]
+
+
+_KnowledgeItem = TypeVar("_KnowledgeItem")
+
+
+class KnowledgePage(BaseModel, Generic[_KnowledgeItem]):
+    items: list[_KnowledgeItem]
+    has_more: bool = False
+    next_cursor: str | None = None
+
+
+class MemsKnowledgeReadResponse(BaseModel):
+    tenant_id: str | None
+    user_id: str
+    agent_id: str
+    namespace: list[str]
+    profiles: KnowledgePage[KnowledgeProfileItem] | None = None
+    summaries: KnowledgePage[KnowledgeSummaryItem] | None = None
 
 
 class WriteMemoryCommand(BaseModel):
@@ -42,16 +106,17 @@ class WriteMemoryResult(BaseModel):
     message: str
 
 
-class QueryMemoryCommand(BaseModel):
+class SearchMemoryCommand(BaseModel):
     tenant_id: Optional[str] = None
     user_id: Optional[str] = None
     agent_id: str
     namespace: List[str] = Field(default_factory=list)
     query: str
-    top_k: int = 5
+    top_k: int = Field(default=5, ge=1, le=100)
+    max_context_chars: int | None = Field(default=None, gt=0)
 
 
-class RecallResult(BaseModel):
+class SearchResult(BaseModel):
     query: str
     items: List[ScoredMemory] = Field(default_factory=list)
     total: int = 0
@@ -118,7 +183,7 @@ class RedistillResponse(BaseModel):
     message: str
 
 
-class QueryResultItem(BaseModel):
+class SearchResultItem(BaseModel):
     source: str
     content: str
     score: float
@@ -129,13 +194,14 @@ class QueryResultItem(BaseModel):
     user_id: Optional[str] = None
 
 
-class MemsQueryResponse(BaseModel):
+class MemsSearchResponse(BaseModel):
     query: str
-    results: List[QueryResultItem]
+    results: List[SearchResultItem]
     total: int
 
 
 class MemsWriteResponse(BaseModel):
+    id: int
     success: bool
     tenant_id: Optional[str] = None
     user_id: Optional[str] = None
@@ -150,3 +216,30 @@ class MemsWriteResponse(BaseModel):
     hot_cache_written: bool = False
     l1_id: Optional[int] = None
     message: str
+
+
+class MemoryResponse(BaseModel):
+    id: int
+    tenant_id: str | None
+    user_id: str | None
+    agent_id: str
+    session_id: str | None
+    namespace: list[str]
+    content: str
+    messages: list[dict[str, str]]
+    importance_score: float
+    created_at: datetime
+    is_archived: bool
+
+
+class RedistillationRunResponse(RedistillResponse):
+    id: str
+    status: Literal["running", "completed", "partially_failed", "failed"]
+    tenant_id: str
+    user_id: str
+    agent_id: str
+    namespace: list[str]
+    model: str
+    created_at: datetime
+    completed_at: datetime | None
+    error_code: Literal["llm_unavailable", "run_failed"] | None = None

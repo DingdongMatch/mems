@@ -5,7 +5,7 @@ L2 知识实体与蒸馏提取结构。
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -14,6 +14,19 @@ from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from mems.domain.identity import MemoryIdentity, MemoryNamespace
+
+
+@dataclass(frozen=True)
+class ProfileReadPosition:
+    category: str
+    key: str
+    id: int
+
+
+@dataclass(frozen=True)
+class SummaryReadPosition:
+    created_at: datetime
+    id: int
 
 
 class Profile(BaseModel):
@@ -26,6 +39,9 @@ class Profile(BaseModel):
     user_id: Optional[str] = None
     agent_id: str
     namespace: Optional[str] = None
+    subject_kind: str = "legacy_unknown"
+    subject: Optional[str] = None
+    subject_key: Optional[str] = None
     category: str
     key: str
     value: str
@@ -57,6 +73,8 @@ class Fact(BaseModel):
     user_id: Optional[str] = None
     agent_id: str
     namespace: Optional[str] = None
+    subject_kind: str = "legacy_unknown"
+    subject_key: Optional[str] = None
     subject: str
     predicate: str
     object: str
@@ -89,6 +107,8 @@ class Event(BaseModel):
     user_id: Optional[str] = None
     agent_id: str
     namespace: Optional[str] = None
+    subject_kind: str = "legacy_unknown"
+    subject_key: Optional[str] = None
     subject: str
     action: str
     object: str
@@ -105,11 +125,13 @@ class Event(BaseModel):
             "user_id": self.user_id,
             "agent_id": self.agent_id,
             "namespace": self.namespace,
-            "subject": " ".join(self.subject.split()),
+            "subject": self.subject_key or " ".join(self.subject.split()),
             "action": " ".join(self.action.split()),
             "object": " ".join(self.object.split()),
             "time_hint": (" ".join(self.time_hint.split()) if self.time_hint is not None else None),
         }
+        if self.subject_key is not None:
+            payload["subject_kind"] = self.subject_kind
         canonical = json.dumps(
             payload,
             ensure_ascii=False,
@@ -174,6 +196,11 @@ class DistillDiscardedItem(BaseModel):
 
 
 class DistillProfileUpdate(BaseModel):
+    subject_kind: str = "legacy_unknown"
+    subject: Optional[str] = None
+    subject_key: Optional[str] = None
+    source_ids: list[int] = Field(default_factory=list)
+    evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
     category: str
     key: str
     value: str
@@ -182,6 +209,10 @@ class DistillProfileUpdate(BaseModel):
 
 
 class DistillFactItem(BaseModel):
+    subject_kind: str = "legacy_unknown"
+    subject_key: Optional[str] = None
+    source_ids: list[int] = Field(default_factory=list)
+    evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
     subject: str
     relation: str
     object: str
@@ -191,10 +222,14 @@ class DistillFactItem(BaseModel):
 
 
 class DistillEventItem(BaseModel):
+    subject_kind: str = "legacy_unknown"
+    subject_key: Optional[str] = None
+    source_ids: list[int] = Field(default_factory=list)
+    evidence_refs: list[dict[str, Any]] = Field(default_factory=list)
     subject: str
     action: str
     object: str
-    time_hint: str = "recent"
+    time_hint: Optional[str] = None
     importance: int = 5
     evidence: str = ""
 
@@ -207,6 +242,7 @@ class DistillConflictCandidate(BaseModel):
 
 
 class DistillExtractionResult(BaseModel):
+    summary_claims: list[dict[str, Any]] = Field(default_factory=list)
     discarded: List[DistillDiscardedItem] = Field(default_factory=list)
     profile_updates: List[DistillProfileUpdate] = Field(default_factory=list)
     facts: List[DistillFactItem] = Field(default_factory=list)
@@ -230,6 +266,7 @@ class DistillSource:
     importance_score: float = 0.5
     l3_path: Optional[str] = None
     l3_line: Optional[int] = None
+    messages: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def identity(self) -> MemoryIdentity:
@@ -254,6 +291,7 @@ class DistillSource:
             source_id=memory.id or 0,
             created_at=memory.created_at,
             importance_score=memory.importance_score,
+            messages=memory.messages,
         )
 
     @classmethod
@@ -261,18 +299,28 @@ class DistillSource:
         cls, record: Dict[str, Any], path: str, line_no: int
     ) -> "DistillSource":
         """Build a source record from one L3 JSONL archive entry."""
-        created_at = datetime.now(timezone.utc)
         raw_created = record.get("created_at")
-        if isinstance(raw_created, str):
-            try:
-                created_at = datetime.fromisoformat(raw_created)
-            except ValueError:
-                pass
+        created_at = datetime.fromisoformat(raw_created) if isinstance(raw_created, str) else raw_created
+        if not isinstance(created_at, datetime) or created_at.tzinfo is None:
+            raise ValueError("Archive source requires a trusted timezone-aware source timestamp")
+        if record.get("id") is None or int(record["id"]) <= 0:
+            raise ValueError("Archive source requires a positive original L1 ID")
+        session_id = record.get("session_id")
+        if session_id is not None and (not isinstance(session_id, str) or not session_id.strip()):
+            raise ValueError("Archive session ID must be a nonempty string or null")
+        messages = record.get("messages")
+        if not isinstance(messages, list) or not all(
+            isinstance(message, dict)
+            and isinstance(message.get("role"), str)
+            and isinstance(message.get("content"), str)
+            for message in messages
+        ):
+            messages = []
         return cls(
             tenant_id=record.get("tenant_id"),
             user_id=record.get("user_id"),
             agent_id=record.get("agent_id", ""),
-            session_id=record.get("session_id"),
+            session_id=session_id,
             namespace=record.get("namespace"),
             content=record.get("content", ""),
             source_id=int(record["id"]) if record.get("id") is not None else 0,
@@ -280,4 +328,5 @@ class DistillSource:
             importance_score=float(record.get("importance_score", 0.5)),
             l3_path=path,
             l3_line=line_no,
+            messages=messages,
         )

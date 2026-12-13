@@ -1,22 +1,26 @@
-# `POST /v1/mems/redistill` — Re-distill Archived Memories
+# `POST /v1/redistillation-runs` — Re-distill Archived Memories
 
 ## Endpoint
 
 | Item | Value |
 | --- | --- |
-| URI | `/v1/mems/redistill` |
+| URI | `/v1/redistillation-runs` |
 | Method | `POST` |
 | Content-Type | `application/json` |
 | Default Base URL | `http://localhost:8210` |
 
 Manually re-distill archived L3 records (JSONL) into L2: with the current
-`OPENAI_MODEL`, archived originals go through "LLM structured extraction +
+`OPENAI_LLM_MODEL`, archived originals go through "LLM structured extraction +
 deterministic reconciliation + L2 version-chain upgrade" again — memory evolves
 with the model.
 
 Re-distillation is a **manual maintenance action** and is unrelated to online
-recall; `/v1/mems/query` behavior does not change just because a re-distillation
+recall; `/v1/memories/search` behavior does not change just because a re-distillation
 ran, unless the L2 records themselves changed.
+
+Runs execute synchronously and are stored in SQL. Follow the returned `Location`, or call `GET /v1/redistillation-runs/{id}` with the same identity and namespace query parameters. Reads do not invoke a model. A run left `running` after a process interruption reports its last persisted state; this API does not resume it automatically.
+
+Date bounds are inclusive. `start_date > end_date` returns 422; equal bounds are allowed. Naive timestamps are interpreted as UTC.
 
 ## Request Parameters
 
@@ -57,7 +61,7 @@ The canonical JSON key combining identity and namespace (including version label
 ```
 
 ```bash
-curl -X POST http://localhost:8210/v1/mems/redistill \
+curl -X POST http://localhost:8210/v1/redistillation-runs \
   -H "Content-Type: application/json" \
   -d '{
     "tenant_id": "acme",
@@ -69,10 +73,20 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 
 ## Response
 
-### HTTP 200
+### HTTP 201
 
 ```json
 {
+  "id": "35b027b1-d8b8-4b28-bc15-b5f398af3b36",
+  "status": "completed",
+  "tenant_id": "tenant_demo",
+  "user_id": "user_alice",
+  "agent_id": "support_agent",
+  "namespace": [],
+  "model": "configured-model",
+  "created_at": "2026-12-07T00:00:00Z",
+  "completed_at": "2026-12-07T00:00:01Z",
+  "error_code": null,
   "success": true,
   "attempted": 37,
   "failed": 0,
@@ -80,7 +94,7 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
   "created": 12,
   "updated": 8,
   "skipped": 17,
-  "message": "Re-distilled 37 records with gpt-4o-mini (attempted 37, failed 0, created 12, updated 8, skipped 17)"
+  "message": "Re-distilled 37 records with configured-model (attempted 37, failed 0, created 12, updated 8, skipped 17)"
 }
 ```
 
@@ -88,7 +102,13 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `success` | boolean | true when no processing failed; false for source/run failures or a disabled LLM |
+| `id` | string | durable run UUID |
+| `status` | string | running / completed / partially_failed / failed |
+| `model` | string | configured extraction model |
+| `tenant_id` / `user_id` / `agent_id` / `namespace` | identity | exact run partition |
+| `created_at` / `completed_at` | ISO-8601 / null | run lifecycle timestamps |
+| `error_code` | string / null | llm_unavailable / run_failed for run-level failure |
+| `success` | boolean | true when no processing failed; false for source/run failures; a disabled LLM returns 503 without creating a run |
 | `attempted` | number | eligible records attempted; failed processing also consumes the batch budget |
 | `failed` | number | records that failed processing; no progress is saved, so they can be retried |
 | `processed` | number | records actually re-distilled and successfully processed in this run (excludes `skipped`) |
@@ -108,9 +128,9 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 
 ### Deduplication and Version Chain
 
-- deduplicated by "content fingerprint + model"; unique key `(content_hash, model)`;
-- records already processed with the current `OPENAI_MODEL` are skipped; after a
-  model change, old records become eligible again automatically;
+- deduplicated by "content fingerprint + model + pipeline fingerprint + context fingerprint"; unique key `(content_hash, model, pipeline_version, context_fingerprint)`;
+- records already processed with the current model are skipped; after a model change,
+  the next manual run can process them because the model fingerprint differs;
 - progress is written to `mems_redistill_progress`, including `l3_path` /
   `l3_line` fallback evidence pointers;
 - profiles and single-valued facts reconcile by the original source created_at; older sources cannot overwrite newer values, while equal-time sources allow model-upgrade corrections;
@@ -125,11 +145,11 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 - malformed JSON, invalid UTF-8, and non-object JSON lines are logged and skipped;
 - missing, unsafe, or unreadable archive files are logged and skipped;
 - each successful source commits independently; later failures preserve committed progress and counts;
-- completed runs return HTTP 200 with success=false and attempted / failed / processed counts for processing failures. Caught run exceptions also preserve committed counts and return a generic failure message; unhandled endpoint exceptions return HTTP 500.
+- completed runs return HTTP 201 with a durable run ID and Location; source failures use status=partially_failed and success=false. Run-level exceptions return HTTP 500 with committed counts; a disabled LLM returns HTTP 503 before creating a run.
 
 ### Prerequisites
 
-- LLM_PROVIDER=openai and a working OpenAI-compatible LLM (`OPENAI_API_KEY`, etc.);
+- LLM_PROVIDER=openai and a working OpenAI-compatible LLM (`OPENAI_LLM_API_KEY`, etc.);
 - at least one archived batch; without any archive, the endpoint returns
   `processed=0` with a notice message.
 
@@ -140,8 +160,9 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 | Missing body, empty `{}`, or missing identity | `422` | `tenant_id`, `user_id`, and `agent_id` are required |
 | Invalid parameter type/range | `422` | validation failed (e.g. `min_importance` out of range, malformed date) |
 | Unhandled endpoint exception | `500` | generic internal-error response; diagnostic details are logged server-side |
-| Processing failure within a run | `200` (`success=false`) | preserves committed counts; failed records do not save progress |
-| Disabled LLM / invalid key | `200` (`success=false`) | disabled means attempted=0; failed calls consume the batch budget |
+| Source failures in a completed run | 201 (success=false) | status=partially_failed; committed counts retained |
+| Disabled LLM | 503 | No run or model call is created |
+| Run-level failure | 500 | Failed run ID, Location and committed counts are retained |
 
 > Source failures are explicitly reported through success=false and failed; malformed lines count toward skipped.
 
@@ -151,7 +172,9 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
   a model upgrade;
 - online recall never triggers re-distillation automatically, and never falls
   back to L3 automatically;
-- archives must exist first (default: automatic daily archiving at 03:00, or
-  wait until `ARCHIVE_DAYS` elapses);
+- archives must exist first: the default daily 03:00 job checks records older
+  than `ARCHIVE_DAYS`;
 - re-distillation calls the LLM; cost and time grow roughly linearly with the
   number of records — use `batch_size` and `min_importance` to bound runs.
+
+See the [distillation contract](../development/distillation.md) for extraction and evidence rules.

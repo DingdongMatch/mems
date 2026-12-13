@@ -185,12 +185,12 @@ def test_distillation_policy():
     assert is_high_value(0.9, 0.8)
     assert not is_high_value(0.7, 0.8)
     assert filter_record("") == "empty"
-    assert filter_record("hi") == "low_signal"
-    assert filter_record("user: hi\nassistant: ok") == "low_signal"
+    assert filter_record("hi") is None
+    assert filter_record("user: hi\nassistant: ok") is None
     assert filter_record("booked a room for tonight") is None
     assert filter_record("The token budget is sufficient") is None
-    assert filter_record("ok thanks") == "greeting"
-    assert filter_record("谢谢你的帮助") == "greeting"
+    assert filter_record("ok thanks") is None
+    assert filter_record("谢谢你的帮助") is None
     assert filter_record("我喜欢Rust") is None
 
     memory = EpisodicMemory(agent_id="a", content="x", vector_id="v")
@@ -203,7 +203,7 @@ def test_distillation_policy():
 def test_config_defaults_and_secret_values():
     config = Settings(
         _env_file=None,
-        OPENAI_API_KEY="llm-secret",
+        OPENAI_LLM_API_KEY="llm-secret",
         REDIS_PASSWORD="redis-secret",
         QDRANT_API_KEY="qdrant-secret",
         OPENAI_EMBEDDING_API_KEY="embedding-secret",
@@ -211,19 +211,24 @@ def test_config_defaults_and_secret_values():
     assert config.APP_ENV == "development"
     assert config.OUTBOX_LEASE_SECONDS == 300
     assert config.OUTBOX_MAX_ATTEMPTS == 5
-    assert isinstance(config.OPENAI_API_KEY, SecretStr)
-    assert config.OPENAI_API_KEY.get_secret_value() == "llm-secret"
+    assert isinstance(config.OPENAI_LLM_API_KEY, SecretStr)
+    assert config.OPENAI_LLM_API_KEY.get_secret_value() == "llm-secret"
     assert config.REDIS_PASSWORD.get_secret_value() == "redis-secret"
     assert config.QDRANT_API_KEY.get_secret_value() == "qdrant-secret"
     assert isinstance(config.OPENAI_EMBEDDING_API_KEY, SecretStr)
     assert config.OPENAI_EMBEDDING_API_KEY.get_secret_value() == "embedding-secret"
-    assert "llm-secret" not in repr(config.OPENAI_API_KEY)
+    assert config.OPENAI_EMBEDDING_BASE_URL == "https://api.openai.com/v1"
+    assert config.OPENAI_EMBEDDING_TIMEOUT == 30.0
+    assert config.OPENAI_LLM_BASE_URL == "https://api.openai.com/v1"
+    assert config.OPENAI_LLM_MODEL == "gpt-4o-mini"
+    assert config.OPENAI_LLM_TIMEOUT == 300
+    assert "llm-secret" not in repr(config.OPENAI_LLM_API_KEY)
 
 
 def test_local_embedding_does_not_require_openai_credentials():
     config = Settings(_env_file=None, EMBEDDING_PROVIDER="sentence-transformers")
     assert config.EMBEDDING_PROVIDER == "sentence-transformers"
-    assert config.OPENAI_API_KEY.get_secret_value() == ""
+    assert config.OPENAI_LLM_API_KEY.get_secret_value() == ""
 
 
 def test_openai_providers_validate_credentials():
@@ -231,13 +236,66 @@ def test_openai_providers_validate_credentials():
         _env_file=None,
         EMBEDDING_PROVIDER="openai",
         LLM_PROVIDER="openai",
-        OPENAI_API_KEY="shared-secret",
+        OPENAI_EMBEDDING_API_KEY="embedding-secret",
+        OPENAI_LLM_API_KEY="llm-secret",
     )
-    assert config.OPENAI_API_KEY.get_secret_value() == "shared-secret"
+    assert config.OPENAI_EMBEDDING_API_KEY.get_secret_value() == "embedding-secret"
+    assert config.OPENAI_LLM_API_KEY.get_secret_value() == "llm-secret"
     with pytest.raises(ValidationError, match="OPENAI_EMBEDDING_API_KEY"):
         Settings(_env_file=None, EMBEDDING_PROVIDER="openai")
-    with pytest.raises(ValidationError, match="OPENAI_API_KEY"):
+    with pytest.raises(ValidationError, match="OPENAI_EMBEDDING_API_KEY"):
+        Settings(
+            _env_file=None,
+            EMBEDDING_PROVIDER="openai",
+            OPENAI_LLM_API_KEY="llm-only-secret",
+        )
+    with pytest.raises(ValidationError, match="OPENAI_EMBEDDING_BASE_URL"):
+        Settings(
+            _env_file=None,
+            EMBEDDING_PROVIDER="openai",
+            OPENAI_EMBEDDING_API_KEY="embedding-secret",
+            OPENAI_EMBEDDING_BASE_URL=" ",
+        )
+    with pytest.raises(ValidationError, match="OPENAI_LLM_API_KEY"):
         Settings(_env_file=None, LLM_PROVIDER="openai")
+
+
+def test_openai_configuration_reads_separate_environment_variables(monkeypatch):
+    config_names = (
+        "EMBEDDING_PROVIDER",
+        "LLM_PROVIDER",
+        "OPENAI_EMBEDDING_API_KEY",
+        "OPENAI_EMBEDDING_BASE_URL",
+        "OPENAI_EMBEDDING_MODEL",
+        "OPENAI_EMBEDDING_TIMEOUT",
+        "OPENAI_LLM_API_KEY",
+        "OPENAI_LLM_BASE_URL",
+        "OPENAI_LLM_MODEL",
+        "OPENAI_LLM_TIMEOUT",
+    )
+    for name in config_names:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "openai")
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_EMBEDDING_API_KEY", "embedding-env-key")
+    monkeypatch.setenv("OPENAI_EMBEDDING_BASE_URL", "https://embed.example/v1")
+    monkeypatch.setenv("OPENAI_EMBEDDING_MODEL", "embed-model")
+    monkeypatch.setenv("OPENAI_EMBEDDING_TIMEOUT", "12.5")
+    monkeypatch.setenv("OPENAI_LLM_API_KEY", "llm-env-key")
+    monkeypatch.setenv("OPENAI_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("OPENAI_LLM_MODEL", "llm-model")
+    monkeypatch.setenv("OPENAI_LLM_TIMEOUT", "240")
+
+    config = Settings(_env_file=None)
+
+    assert config.OPENAI_EMBEDDING_API_KEY.get_secret_value() == "embedding-env-key"
+    assert config.OPENAI_EMBEDDING_BASE_URL == "https://embed.example/v1"
+    assert config.OPENAI_EMBEDDING_MODEL == "embed-model"
+    assert config.OPENAI_EMBEDDING_TIMEOUT == 12.5
+    assert config.OPENAI_LLM_API_KEY.get_secret_value() == "llm-env-key"
+    assert config.OPENAI_LLM_BASE_URL == "https://llm.example/v1"
+    assert config.OPENAI_LLM_MODEL == "llm-model"
+    assert config.OPENAI_LLM_TIMEOUT == 240
 
 
 @pytest.mark.parametrize(
@@ -246,6 +304,9 @@ def test_openai_providers_validate_credentials():
         ("OUTBOX_LEASE_SECONDS", 59),
         ("OUTBOX_MAX_ATTEMPTS", 0),
         ("LOG_HTTP_BODY_MAX_CHARS", -1),
+        ("OPENAI_EMBEDDING_TIMEOUT", 0),
+        ("OPENAI_EMBEDDING_TIMEOUT", -1),
+        ("OPENAI_EMBEDDING_TIMEOUT", float("inf")),
     ],
 )
 def test_config_rejects_out_of_range_values(field, value):

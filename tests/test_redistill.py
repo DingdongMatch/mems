@@ -10,17 +10,19 @@ from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlmodel import Session, select
 
 from mems.application.commands import RedistillResponse
 from mems.config import settings
 from mems.domain.identity import MemoryIdentity
+from mems.infrastructure.external import llm as llm_module
 from mems.infrastructure.external.jsonl import JsonlReader
 from mems.infrastructure.persistence.models import (
     MemsL1Episodic,
     MemsL2ConflictLog,
     MemsL2Fact,
-    MemsL2ProfileItem,
+    MemsL2Profile,
     MemsL2Summary,
     MemsL3Archive,
     MemsRedistillProgress,
@@ -35,14 +37,9 @@ USER_ID = "user_redistill"
 
 
 @pytest.fixture(autouse=True)
-def use_fake_redistill_llm(
+def redistill_storage_path(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(
-        dependencies,
-        "get_llm_port",
-        lambda: bootstrap.get_llm_port(),
-    )
     monkeypatch.setattr(settings, "ARCHIVE_STORAGE_PATH", str(tmp_path / "l3"))
 
 
@@ -74,7 +71,7 @@ def _redistill_payload(identity: MemoryIdentity, **overrides) -> dict:
 
 def _redistill(client: TestClient, identity: MemoryIdentity, **overrides):
     return client.post(
-        "/v1/mems/redistill",
+        "/v1/redistillation-runs",
         json=_redistill_payload(identity, **overrides),
     )
 
@@ -91,7 +88,7 @@ def _write_and_archive(
     """Write one memory, backdate it, and archive its exact identity into L3."""
     identity = _identity(agent_id, namespace=namespace)
     response = client.post(
-        "/v1/mems/write",
+        "/v1/memories",
         json={
             "tenant_id": identity.tenant_id,
             "user_id": identity.user_id,
@@ -101,7 +98,7 @@ def _write_and_archive(
             "messages": [{"role": "user", "content": content}],
         },
     )
-    assert response.status_code == 200
+    assert response.status_code == 201
 
     with Session(engine) as session:
         record = session.exec(
@@ -151,7 +148,7 @@ def test_redistill_closed_loop(test_app, monkeypatch):
     with TestClient(app) as client:
         _write_and_archive(client, identity.agent_id, engine)
         response = _redistill(client, identity)
-        assert response.status_code == 200
+        assert response.status_code == 201
         payload = response.json()
         assert payload["success"] is True
         assert payload["processed"] == 1
@@ -159,7 +156,7 @@ def test_redistill_closed_loop(test_app, monkeypatch):
 
     with Session(engine) as session:
         profiles = session.exec(
-            select(MemsL2ProfileItem).where(MemsL2ProfileItem.agent_id == identity.agent_id)
+            select(MemsL2Profile).where(MemsL2Profile.agent_id == identity.agent_id)
         ).all()
         facts = session.exec(
             select(MemsL2Fact).where(MemsL2Fact.agent_id == identity.agent_id)
@@ -181,10 +178,10 @@ def test_redistill_dedup_and_model_upgrade(test_app, monkeypatch):
 
     with TestClient(app) as client:
         _write_and_archive(client, identity.agent_id, engine)
-        original_model = settings.OPENAI_MODEL
+        original_model = settings.OPENAI_LLM_MODEL
 
         first = _redistill(client, identity)
-        assert first.status_code == 200
+        assert first.status_code == 201
         assert first.json()["processed"] == 1
 
         second = _redistill(client, identity)
@@ -196,7 +193,7 @@ def test_redistill_dedup_and_model_upgrade(test_app, monkeypatch):
                 session.delete(row)
             session.commit()
 
-        monkeypatch.setattr(settings, "OPENAI_MODEL", "gpt-5-redistill")
+        monkeypatch.setattr(settings, "OPENAI_LLM_MODEL", "gpt-5-redistill")
         third = _redistill(client, identity)
         assert third.json()["processed"] == 1
 
@@ -221,48 +218,31 @@ def test_redistill_supersedes_old_values(test_app, monkeypatch):
         assert first.json()["processed"] == 1
 
         class UpgradedLLM:
-            async def chat(self, messages, model=None, temperature=0.7, json_mode=False):
-                _ = (messages, model, temperature, json_mode)
-                return json.dumps(
-                    {
-                        "discarded": [],
-                        "profile_updates": [
-                            {
-                                "category": "like",
-                                "key": "technology",
-                                "value": "Rust",
-                                "confidence": 0.95,
-                                "evidence": "upgraded model",
-                            }
-                        ],
-                        "facts": [],
-                        "events": [],
-                        "conflict_candidates": [],
-                        "long_term_summary": "Upgraded summary.",
-                    },
-                    ensure_ascii=False,
-                )
+            async def chat(self, messages, **kwargs):
+                from tests.v2_fixtures import wire_fixture
+                return json.dumps(wire_fixture({
+                    "profile_updates": [{"category": "like", "key": "technology",
+                                         "value": "long term memory systems", "confidence": 0.95}],
+                    "long_term_summary": "I like Python and long term memory systems.",
+                }, messages))
 
-        monkeypatch.setattr(
-            "mems.interfaces.bootstrap.get_llm_port",
-            lambda: UpgradedLLM(),
-        )
-        monkeypatch.setattr(settings, "OPENAI_MODEL", "gpt-5-version")
+        app.dependency_overrides[dependencies.get_llm_port] = lambda: UpgradedLLM()
+        monkeypatch.setattr(settings, "OPENAI_LLM_MODEL", "gpt-5-version")
         second = _redistill(client, identity)
         assert second.json()["processed"] == 1
 
     with Session(engine) as session:
         old = session.exec(
-            select(MemsL2ProfileItem).where(
-                MemsL2ProfileItem.agent_id == identity.agent_id,
-                MemsL2ProfileItem.value == "Python",
+            select(MemsL2Profile).where(
+                MemsL2Profile.agent_id == identity.agent_id,
+                MemsL2Profile.value == "Python",
             )
         ).first()
         new = session.exec(
-            select(MemsL2ProfileItem).where(
-                MemsL2ProfileItem.agent_id == identity.agent_id,
-                MemsL2ProfileItem.value == "Rust",
-                MemsL2ProfileItem.status == "active",
+            select(MemsL2Profile).where(
+                MemsL2Profile.agent_id == identity.agent_id,
+                MemsL2Profile.value == "long term memory systems",
+                MemsL2Profile.status == "active",
             )
         ).first()
         assert old is not None and old.status == "superseded"
@@ -312,12 +292,9 @@ def test_redistill_llm_failure_does_not_mark_progress(test_app, monkeypatch):
                 _ = (messages, model, temperature, json_mode)
                 raise RuntimeError("LLM unavailable")
 
-        monkeypatch.setattr(
-            "mems.interfaces.bootstrap.get_llm_port",
-            lambda: FailingLLM(),
-        )
+        app.dependency_overrides[dependencies.get_llm_port] = lambda: FailingLLM()
         response = _redistill(client, identity)
-        assert response.status_code == 200
+        assert response.status_code == 201
         assert response.json()["success"] is False
         assert response.json()["processed"] == 0
         assert response.json()["failed"] == 1
@@ -334,7 +311,7 @@ def test_redistill_empty_archive_is_noop(test_app):
     app, _, _, _ = test_app
     with TestClient(app) as client:
         response = _redistill(client, _identity("agent_empty"))
-    assert response.status_code == 200
+    assert response.status_code == 201
     assert response.json()["success"] is True
     assert response.json()["processed"] == 0
     assert response.json()["message"] == "No archive batches found"
@@ -355,7 +332,7 @@ def test_redistill_requires_complete_nonblank_identity(test_app):
 
     with TestClient(app) as client:
         for payload in invalid_payloads:
-            response = client.post("/v1/mems/redistill", json=payload)
+            response = client.post("/v1/redistillation-runs", json=payload)
             assert response.status_code == 422, payload
 
 
@@ -364,28 +341,28 @@ def test_write_and_query_validate_identity_and_blank_content(test_app):
     with TestClient(app) as client:
         for field in ("tenant_id", "user_id", "agent_id", "session_id"):
             response = client.post(
-                "/v1/mems/write",
+                "/v1/memories",
                 json={"agent_id": "agent", field: "   ", "content": "hello"},
             )
             assert response.status_code == 422, field
 
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={"agent_id": "agent", "content": "   "},
         )
         assert response.status_code == 422
 
         response = client.post(
-            "/v1/mems/query",
+            "/v1/memories/search",
             json={"agent_id": "a" * 129, "query": "hello"},
         )
         assert response.status_code == 422
 
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={"agent_id": "agent_strip", "content": "  hello  "},
         )
-        assert response.status_code == 200
+        assert response.status_code == 201
         assert response.json()["content"] == "hello"
 
     with Session(engine) as session:
@@ -418,7 +395,7 @@ def test_redistill_dependency_override_receives_exact_identity(test_app):
     with TestClient(app) as client:
         response = _redistill(client, identity, batch_size=7)
 
-    assert response.status_code == 200
+    assert response.status_code == 201
     assert captured["identity"].namespace_key == identity.namespace_key
     assert captured["kwargs"]["batch_size"] == 7
 
@@ -428,10 +405,10 @@ def test_redistill_request_cannot_exceed_configured_batch_limit(test_app, monkey
     monkeypatch.setattr(settings, "REDISTILL_BATCH_SIZE", 1)
     identity = _identity("agent_batch_cap")
     with TestClient(app) as client:
-        _write_and_archive(client, identity.agent_id, engine, content="The user likes Python.")
-        _write_and_archive(client, identity.agent_id, engine, content="The user likes Rust.")
+        _write_and_archive(client, identity.agent_id, engine, content="I like Python.")
+        _write_and_archive(client, identity.agent_id, engine, content="I like Rust.")
         response = _redistill(client, identity, batch_size=100)
-    assert response.status_code == 200
+    assert response.status_code == 201
     assert response.json()["processed"] == 1
 
 
@@ -464,12 +441,12 @@ def test_redistill_does_not_cross_tenant_user_or_namespace(test_app, monkeypatch
         )
         for identity in other_identities:
             response = _redistill(client, identity)
-            assert response.status_code == 200
+            assert response.status_code == 201
             assert response.json()["processed"] == 0
 
     with Session(engine) as session:
         assert len(session.exec(select(MemsRedistillProgress)).all()) == 0
-        assert len(session.exec(select(MemsL2ProfileItem)).all()) == 0
+        assert len(session.exec(select(MemsL2Profile)).all()) == 0
 
 
 def test_redistill_checks_jsonl_identity_again(test_app, monkeypatch):
@@ -567,6 +544,35 @@ def test_redistill_skips_bad_fields_and_preserves_evidence_line(
         assert progress.l3_line == 3
 
 
+@pytest.mark.parametrize('session_id', [['private session'], {'private': 'session'}, 123, True, '', '   '])
+def test_redistill_skips_invalid_sessions_before_valid_sources(
+    test_app, monkeypatch, caplog, session_id
+):
+    monkeypatch.setattr(settings, 'DISTILL_HIGH_IMPORTANCE_THRESHOLD', 1.0)
+    app, engine, _, _ = test_app
+    identity = _identity('agent_bad_session')
+    with TestClient(app) as client:
+        _write_and_archive(client, identity.agent_id, engine)
+        archive, valid = _archive_record(engine)
+        invalid = {**valid, 'session_id': session_id, 'content': 'private malformed source'}
+        Path(archive.file_path).write_text(
+            json.dumps(invalid) + '\n' + json.dumps(valid) + '\n', encoding='utf-8'
+        )
+        with caplog.at_level(logging.WARNING, logger='mems.application.redistill_service'):
+            response = _redistill(client, identity)
+        assert response.status_code == 201
+        result = response.json()
+        assert result['success'] is True
+        assert result['processed'] == result['attempted'] == 1
+        assert result['skipped'] == 1
+        assert result['failed'] == 0
+        assert any(r.event == 'redistill.source.invalid' for r in caplog.records if hasattr(r, 'event'))
+        assert 'private' not in caplog.text
+    with Session(engine) as session:
+        progress = session.exec(select(MemsRedistillProgress)).one()
+        assert progress.l3_line == 2
+
+
 def test_redistill_progress_concurrent_insert_is_idempotent(test_app):
     _, engine, _, _ = test_app
     barrier = Barrier(2)
@@ -592,11 +598,12 @@ def test_redistill_single_source_failure_leaves_no_partial_l2(test_app, monkeypa
     monkeypatch.setattr(settings, "DISTILL_HIGH_IMPORTANCE_THRESHOLD", 1.0)
     app, engine, _, _ = test_app
     identity = _identity("agent_partial")
-    fake_llm = bootstrap.get_llm_port()
+    fake_llm = asyncio.run(bootstrap.get_llm_service())
 
     class SelectiveFailingLLM:
         async def chat(self, messages, model=None, temperature=0.7, json_mode=False):
-            if "Rust" in messages[-1]["content"]:
+            from mems.domain.services.extraction import decode_input
+            if "Rust" in decode_input(messages)["primary"]["text"]:
                 raise RuntimeError("Rust source failed")
             return await fake_llm.chat(
                 messages,
@@ -605,10 +612,7 @@ def test_redistill_single_source_failure_leaves_no_partial_l2(test_app, monkeypa
                 json_mode=json_mode,
             )
 
-    monkeypatch.setattr(
-        "mems.interfaces.bootstrap.get_llm_port",
-        lambda: SelectiveFailingLLM(),
-    )
+    app.dependency_overrides[dependencies.get_llm_port] = lambda: SelectiveFailingLLM()
 
     with TestClient(app) as client:
         _write_and_archive(client, identity.agent_id, engine, content="I like Python")
@@ -617,7 +621,7 @@ def test_redistill_single_source_failure_leaves_no_partial_l2(test_app, monkeypa
         assert response.json()["processed"] == 1
 
     with Session(engine) as session:
-        profiles = session.exec(select(MemsL2ProfileItem)).all()
+        profiles = session.exec(select(MemsL2Profile)).all()
         assert {item.value for item in profiles} == {"Python"}
         assert len(session.exec(select(MemsRedistillProgress)).all()) == 1
         assert len(session.exec(select(MemsL2Summary)).all()) == 1
@@ -632,7 +636,7 @@ def test_write_query_redistill_500s_are_generic_and_correlated(test_app):
             raise RuntimeError(secret)
 
     class FailingQueryService:
-        async def recall(self, command):
+        async def search(self, command):
             raise RuntimeError(secret)
 
     class FailingRedistillService:
@@ -640,17 +644,17 @@ def test_write_query_redistill_500s_are_generic_and_correlated(test_app):
             raise RuntimeError(secret)
 
     app.dependency_overrides[dependencies.get_write_service] = lambda: FailingWriteService()
-    app.dependency_overrides[dependencies.get_query_service] = lambda: FailingQueryService()
+    app.dependency_overrides[dependencies.get_search_service] = lambda: FailingQueryService()
     app.dependency_overrides[dependencies.get_redistill_service] = lambda: FailingRedistillService()
 
     with TestClient(app) as client:
         responses = [
             client.post(
-                "/v1/mems/write",
+                "/v1/memories",
                 json={"agent_id": "agent", "content": "hello"},
             ),
             client.post(
-                "/v1/mems/query",
+                "/v1/memories/search",
                 json={"agent_id": "agent", "query": "hello"},
             ),
             _redistill(client, _identity("agent")),
@@ -680,10 +684,10 @@ def test_redistill_failures_consume_batch_budget(test_app, monkeypatch):
     with TestClient(app) as client:
         for index in range(3):
             _write_and_archive(client, identity.agent_id, engine, content=f"Python memory {index}")
-        monkeypatch.setattr(dependencies, "get_llm_port", lambda: llm)
+        app.dependency_overrides[dependencies.get_llm_port] = lambda: llm
         for _ in range(2):
             response = _redistill(client, identity, batch_size=100)
-            assert response.status_code == 200
+            assert response.status_code == 201
             body = response.json()
             assert body["success"] is False
             assert body["attempted"] == body["failed"] == 1
@@ -694,16 +698,27 @@ def test_redistill_failures_consume_batch_budget(test_app, monkeypatch):
         assert session.exec(select(MemsRedistillProgress)).all() == []
 
 
-def test_disabled_provider_skips_manual_redistill_even_with_api_key(test_app, monkeypatch):
+@pytest.mark.parametrize("api_key", ["", "configured-but-disabled"])
+def test_disabled_provider_allows_startup_and_skips_manual_redistill(
+    test_app, monkeypatch, api_key
+):
     app, engine, _, _ = test_app
     identity = _identity("disabled_redistill")
+    app.dependency_overrides.pop(dependencies.get_llm_port)
+    monkeypatch.setattr(settings, "LLM_PROVIDER", None)
+    monkeypatch.setattr(settings, "OPENAI_LLM_API_KEY", SecretStr(api_key))
+    monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "sentence-transformers")
+    monkeypatch.setattr(settings, "OPENAI_EMBEDDING_API_KEY", SecretStr(""))
+
+    def unexpected_client(**kwargs):
+        pytest.fail("Disabled LLM must not initialize the SDK client")
+
+    monkeypatch.setattr(llm_module, "AsyncOpenAI", unexpected_client)
     with TestClient(app) as client:
         _write_and_archive(client, identity.agent_id, engine)
-        monkeypatch.setattr(settings, "LLM_PROVIDER", None)
         response = _redistill(client, identity)
-        assert response.status_code == 200
-        assert response.json()["success"] is False
-        assert response.json()["attempted"] == 0
+        assert response.status_code == 503
+        assert "unavailable" in response.json()["detail"]
     with Session(engine) as session:
         assert session.exec(select(MemsRedistillProgress)).all() == []
 
@@ -724,7 +739,8 @@ def test_oversized_partition_is_rejected_before_sql(test_app, endpoint, oversize
     elif endpoint == "query":
         payload["query"] = "Memory"
     with TestClient(app) as client:
-        response = client.post(f"/v1/mems/{endpoint}", json=payload)
+        paths = {"write": "/v1/memories", "query": "/v1/memories/search", "redistill": "/v1/redistillation-runs"}
+        response = client.post(paths[endpoint], json=payload)
     assert response.status_code == 422
     assert "512 UTF-8 bytes" in response.text
     with Session(engine) as session:
@@ -743,11 +759,11 @@ def test_largest_accepted_partition_fits_postgres_indexes(test_app):
     segments.append("".join(rng.choices(string.ascii_letters, k=512 - overhead)))
     assert len(MemoryIdentity(**identity, namespace_segments=tuple(segments)).namespace_key.encode()) == 512
     with TestClient(app) as client:
-        response = client.post("/v1/mems/write", json={
+        response = client.post("/v1/memories", json={
             **identity, "namespace": segments, "content": "Python memory",
         })
-        assert response.status_code == 200
-        response = client.post("/v1/mems/query", json={
+        assert response.status_code == 201
+        response = client.post("/v1/memories/search", json={
             **identity, "namespace": segments, "query": "Python",
         })
         assert response.status_code == 200
@@ -766,11 +782,17 @@ def test_redistill_run_error_preserves_committed_counts(test_app, monkeypatch):
         _write_and_archive(client, identity.agent_id, engine)
         monkeypatch.setattr(JsonlReader, "iter_records", fail_after_record)
         response = _redistill(client, identity)
-        assert response.status_code == 200
+        assert response.status_code == 500
         body = response.json()
+        assert body["status"] == "failed"
         assert body["success"] is False
         assert body["processed"] == body["attempted"] == 1
         assert body["created"] > 0
         assert "sensitive reader diagnostic" not in response.text
+        stored = client.get(response.headers["location"])
+        assert stored.status_code == 200
+        assert stored.json()["status"] == "failed"
+        assert stored.json()["processed"] == stored.json()["attempted"] == 1
+        assert stored.json()["created"] == body["created"]
     with Session(engine) as session:
         assert len(session.exec(select(MemsRedistillProgress)).all()) == 1

@@ -6,13 +6,17 @@
 
 ## 1. 项目概述
 
-**Mems** 是面向 AI Agent 的记忆基础设施。通过四层冷热解耦架构，提供低成本检索、结构化进化和跨世纪保存的记忆基座。
+**Mems** 是面向 AI Agent 的记忆基础设施。通过四层冷热解耦架构，提供低成本检索、结构化进化和长期归档的记忆基座。
+
+当前项目处于研发实验阶段，尚未发布正式版本。API、配置与数据库结构允许不兼容变更；
+开发数据可丢弃，不维护旧库升级、迁移和历史回填脚本。结构变化后显式重置开发状态。
+包版本与 ExtractionV2 等内部标记不代表稳定产品发布。
 
 Mems 的核心理念：
 
 ```text
 Mems 存储和召回记忆，不管理运行时状态
-Mems 记忆随模型进化：L3 归档可再蒸馏，模型升级后无损升级 L2
+Mems 记忆随模型进化：L3 归档可再蒸馏，模型变化后手动更新 L2 并保留适用的版本链
 ```
 
 会话上下文、任务目标、活动计划、临时变量由调用方自行管理。
@@ -60,7 +64,7 @@ src/mems/
 ├── application/          # 应用服务与用例编排（只依赖 domain）
 │   ├── commands.py       # 命令/结果/读模型
 │   ├── write_service.py  # RememberMemory 用例
-│   ├── query_service.py  # RecallMemories 编排器
+│   ├── search_service.py  # RecallMemories 编排器
 │   ├── status_service.py # 状态与监控
 │   ├── distill_service.py# L1→L2 蒸馏
 │   ├── archive_service.py# L1→L3 归档
@@ -110,14 +114,33 @@ async def create_example(session: Session = Depends(get_session)):
 
 ### 3.1.1 当前公开 API 约定
 
-- `POST /v1/mems/write`: 先持久化 L1 主记录与 Outbox，再尽力写 L0 热缓存 — 只接收 `content` / `messages` / identity 字段，不接收运行时状态
-- `POST /v1/mems/query`: 跨 L0/L1/L2 混合召回——L0 活跃会话快照 + L1/L2 向量与
-  SQL 候选；词法打分使用 CJK bigram + ASCII 整词，各来源 base 归一化到 0-1 后
-  叠加意图与新鲜度加分，同分按创建时间倒序
-- `POST /v1/mems/redistill`: 手动触发 L3→L2 再蒸馏，用当前 `OPENAI_MODEL`
+- `POST /v1/memories`: 先持久化 L1 主记录与 Outbox，再尽力写 L0 热缓存 — 只接收 `content` / `messages` / identity 字段，不接收运行时状态；返回 201，包含 id / l1_id 和精确分区的 Location。
+- `GET /v1/memories/{memory_id}`：按 identity / namespace 精确读取 L1 资源（含已归档记录）；不存在或分区不匹配返回 404，不返回内部向量 ID 或异常。
+- `GET /v1/knowledge`：SQL 精确读取有效 L2 画像和来源摘要；user_id /
+  agent_id 必填，tenant_id 省略精确匹配 NULL；namespace 省略只查默认分区。
+  参数均在 URL，namespace/include 用重复同名参数；include 默认 profiles/summaries，
+  两类独立游标分页，profiles_limit/summaries_limit=1..100，默认分别 100/10；
+  profiles_cursor / summaries_cursor 分别续页；
+  游标绑定 identity/namespace/类型，切换条件须清空。不触发蒸馏或调用外部服务。
+  空数据 200，读取失败 500；已有摘要不代表完整用户总览。
+- `POST /v1/memories/search`: 跨 L0/L1/L2 混合召回——L0 活跃会话快照 + L1/L2 向量与
+  SQL 候选。PostgreSQL GIN 投影 + 精确 BM25（ASCII 整词/连续 CJK bigram，k1=1.2/b=0.75），
+  L2 先融合 BM25/全部 L2 知识向量/完整实体，再作为一路全局等权 RRF（默认常数 10）。
+  每路候选 max(64, top_k)，不再叠加置信度/重要度/意图/新鲜度加分；同分按稳定类型/ID。
+  QUERY_RETRIEVAL_MODE=l1_hybrid 仅查 L1；QUERY_LEXICAL_BACKEND=scan 为参考/回退。
+  索引未就绪或版本不匹配自动扫描；SQL 失败仍通用 500。每请求最多一次查询 Embedding。
+  正文按完全相同记录/文本去重，不合并被删来源；混合模式来源 Jaccard 惩罚 0.15，不补取来源。
+  max_context_chars 可选/null 使用服务端上限 32000，正数且不超上限，否则 422；按 Unicode
+  码点含记录间两个换行，整条放不下则跳过，不截断。top_k 仍默认 5、范围 1–100，total 为实际数。
+- `POST /v1/redistillation-runs`: 手动触发 L3→L2 再蒸馏，用当前 `OPENAI_LLM_MODEL`
   升级 L2；`tenant_id` / `user_id` / `agent_id` 必填，`namespace` 省略时只处理
-  该 identity 的默认分区；缺少请求体或空 `{}` 返回 422；按「内容指纹 + 模型名」
-  去重，模型更换后旧数据自动进入待重蒸队列
+  该 identity 的默认分区；缺少请求体或空 `{}` 返回 422；按「内容指纹 + 模型名 + 流程指纹 + 上下文指纹」
+  去重，模型更换后旧数据可显式重蒸馏。同步执行并写入 mems_redistillation_run；
+  完成返回 201 + Location，来源部分失败 status=partially_failed；LLM 禁用返回 503，
+  运行级失败返回 500，保留已提交计数和失败运行地址。日期区间含两端，start_date > end_date
+  返回 422，相等允许，无时区时间按 UTC 解释。
+- `GET /v1/redistillation-runs/{run_id}`：按相同 identity/namespace 查询持久化运行，
+  不调用 LLM；不存在或分区不匹配返回 404。进程中断后 running 表示最后持久化状态，不自动恢复。
 - `GET /v1/mems/status`: 查看系统与流水线状态
 - `GET /v1/mems/health`: 轻量健康检查
 
@@ -144,7 +167,7 @@ async def create_example(session: Session = Depends(get_session)):
 - 默认不要只靠 `agent_id` 做多用户隔离
 - API 支持可选 `namespace: list[str]`，由调用方传递通用业务上下文路径段，例如 `["projects", "prj_abc123"]`；它不是权限声明
 - Mems 将经过验证的 identity 与请求 `namespace` 组合，生成不可变的 `MemoryNamespace`；完整内部 namespace 不由客户端指定
-- 规范 namespace JSON 键（包括 identity、版本标记与分隔符）最多 512 UTF-8 字节；write/query/redistill 超限统一返回 422，默认分区同样适用
+- 规范 namespace JSON 键（包括 identity、版本标记与分隔符）最多 512 UTF-8 字节；write/query/redistill/knowledge/read 超限统一返回 422，默认分区同样适用
 - 写入和查询按 identity 与完整 namespace 精确匹配；省略 namespace 使用该 identity 的默认分区，不隐式搜索子路径
 
 ### 3.1.3 核心模型说明
@@ -197,8 +220,16 @@ class MemsL0Working(BaseModel):
     expires_at: datetime
 ```
 
-**MemsQueryRequest** 同样支持 `namespace: list[str]`，用于精确查询对应分区；
+**MemsSearchRequest** 同样支持 `namespace: list[str]`，用于精确查询对应分区；
 省略时使用该 identity 的默认分区，不隐式扩展到子路径；写入与查询需使用相同路径。
+
+**MemsKnowledgeReadRequest**：tenant_id 可选，user_id / agent_id 必填，namespace 默认 []；
+include 只允许 profiles / summaries 且不可重复或为空；URL 参数分别为
+profiles_limit/profiles_cursor 与 summaries_limit/summaries_cursor；无请求体。
+不接受 session_id。响应只包含选中部分，每部分包含 items / has_more / next_cursor；
+画像兼容增加 subject_kind/subject；公开 id/category/key/value/confidence/version/first_seen_at/last_verified_at/source_l1_ids，
+摘要公开 id/summary_type/content/created_at/last_verified_at/source_l1_ids。
+画像按 category/key/id 升序，摘要按 created_at/id 降序。只读实时分页，不保证并发更新下快照一致。
 
 **RedistillRequest**
 ```python
@@ -217,11 +248,15 @@ class RedistillRequest(BaseModel):
 只处理默认分区，不隐式搜索子路径；实际批量取请求值与
 `REDISTILL_BATCH_SIZE` 的较小值，配置是硬上限；失败尝试也占批次额度。
 
-**RedistillResponse**：attempted 为尝试数，failed 为处理失败数，processed 为已提交成功数；失败不写进度。完成的运行返回 200，但处理失败或 LLM 禁用时 success=false，并保留已提交计数；未处理的接口异常返回通用 500。
+**RedistillationRunResponse**：包含 id/status/model/identity/namespace/created_at/completed_at/error_code，
+以及 RedistillResponse 的 success/attempted/failed/processed/created/updated/skipped/message。
+attempted 为尝试数，failed 为来源失败数，processed 为已提交成功数；失败不写来源进度。
+完成返回 201，来源部分失败 success=false/status=partially_failed；LLM 禁用返回 503，
+运行异常返回 500 并保留计数与运行 Location。读取运行 GET 返回 200，即使资源 status=failed。
 
-**QueryResultItem**
+**SearchResultItem**
 ```python
-class QueryResultItem(BaseModel):
+class SearchResultItem(BaseModel):
     source: str        # l0_hot / l1_episodic / l2_profile / l2_fact / l2_event / l2_summary
     content: str
     score: float
@@ -271,6 +306,20 @@ class MyModel(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
     name: str = Field(index=True)
 ```
+
+### 3.2.1 派生词法索引
+
+- mems_lexical_document 以来源类型/ID 唯一，包含精确分区、独立 L1/L2 语料组、terms、
+  TF、长度、规范化实体、候选词、摘要与版本。terms/entity_terms 使用原生 GIN，分区
+  B-tree 覆盖长度；业务原表是权威数据。不索引 archived L1、非 active 画像/事实或冲突日志。
+- 词法索引维护必须在来源行变更的同一事务（含 savepoint）中调用 sync_projection；
+  仅向量同步状态或来源合并不重分词，来源从业务表实时 hydrate。
+- mems_lexical_state 保存就绪状态与分词版本；不得把部分投影当完整语料。空库初始化
+  即 ready；未就绪或版本不匹配时扫描回退，不在启动时修复或回填。
+- 不提供旧数据回填/切换 CLI。索引不兼容或直接 SQL 实验后，停止全部写入进程并
+  重置开发状态。lexical_validation.py 提供只读一致性校验，不修补派生数据。
+- 纯核心在 domain/services/retrieval.py，不导入配置/数据库/模型；通过核心、SQL 索引
+  和事务测试验证检索行为。SQL 测试仅使用专用 _test 库。
 
 ### 3.3 新增服务
 
@@ -344,12 +393,29 @@ l0 = await redis.read(agent_id=..., session_id=..., tenant_id=..., user_id=...)
 
 L0 Redis key 统一复用服务端生成的 `MemoryNamespace` 与 `session_id`，避免适配器重复实现 key 规则。
 
-### 4.3 Embedding 服务
+### 4.3 Embedding 与 LLM 服务
 
 ```python
 embedding_service = await get_embedding_service()
 vectors = await embedding_service.embed(["text"])
 ```
+
+Embedding 与 LLM 分别由 `infrastructure/external/embedding.py` 和 `llm.py` 中的
+Provider 实现。LLM 使用 `get_llm_provider()` 工厂、异步 `get_llm_service()`
+单例入口与 `close_llm_service()` 清理；OpenAI SDK 客户端由 Provider 实例延迟创建
+并复用，只读取 `OPENAI_LLM_*` 配置。`LLM_PROVIDER` 留空时返回
+`DisabledLLMProvider`，不需要密钥，也不创建客户端，直接调用 `chat()` 会报错。
+
+```python
+from mems.infrastructure.external.llm import get_llm_service
+
+llm = await get_llm_service()
+reply = await llm.chat([{"role": "user", "content": "Extract memory facts"}])
+```
+
+应用层只依赖 `LLMPort`。API 通过异步 `get_llm_port()` 注入，后台
+`make_distill_service()` 获取 Provider 后传给同步 `build_distill_service(session, llm)`；
+API 与独立 worker 在退出时统一关闭共享 Provider。
 
 ### 4.4 向量服务
 
@@ -361,6 +427,12 @@ results = await vector_service.search("collection_name", query_vector, filters={
 ```
 
 payload 构造下沉到向量适配器，应用层只传领域对象，不感知 Qdrant 数据形状。
+
+L2 Profile/Fact/Event/Summary 均维护 Qdrant 向量副本。Outbox 只携带 L2 类型、记录 ID
+与分区，不携带待同步正文快照；worker 在 embedding/upsert 期间锁定并读取当前 SQL 行，
+避免延迟事件覆盖较新的知识。摘要沿用已有 vector_id，新类型用稳定记录引用支持重试。
+不维护历史向量升级/回填脚本。研发实验中的旧数据在结构不兼容时显式清空；
+新 L2 写入通过同事务 Outbox 同步向量。
 
 ### 4.5 Outbox 与 Worker
 
@@ -382,7 +454,7 @@ payload 构造下沉到向量适配器，应用层只传领域对象，不感知
 
 ### 5.1 L0→L1 自动双写
 
-用户调用 `/v1/mems/write` 时，L1 主记录与 `vector_sync`、蒸馏触发事件先在
+用户调用 `/v1/memories` 时，L1 主记录与 `vector_sync`、蒸馏触发事件先在
 同一事务提交，再尽力写 L0 缓存；L0 失败返回 degraded success，不回滚 L1。
 向量副本由 Outbox worker 异步最终一致；L0 查询使用 Identity 级 ZSET 有界召回。
 
@@ -421,14 +493,14 @@ async def trigger_archive_automatically(agent_id: str = None) -> Dict:
 
 ### 5.4 再蒸馏任务（手动）
 
-- **触发方式**: `POST /v1/mems/redistill`
+- **触发方式**: `POST /v1/redistillation-runs`
 - **输入输出**: 读取 L3 JSONL 归档，复用 `DistillApplicationService.process_source`
   走提取 + 确定性对账 + 版本链升级 L2；`source_id` 保留原始 L1 id，并记录
   `l3_path/l3_line` 兜底证据指针
 - **对账收敛**: LLM 只做结构化提取，`ReconciliationService` 是唯一确定性对账
   入口，不再有 LLM 对账与代码对账的双重逻辑
-- **去重**: 表 `mems_redistill_progress(content_hash, model)`，唯一键
-  `(content_hash, model)`，`model` = 运行时 `settings.OPENAI_MODEL`
+- **去重**: 表 `mems_redistill_progress`，唯一键
+  `(content_hash, model, pipeline_version, context_fingerprint)`，`model` = 运行时 `settings.OPENAI_LLM_MODEL`
 - **过滤**: 支持 agent / created_at 时间范围 / min_importance，单次上限
   `REDISTILL_BATCH_SIZE`（默认 100）
 - **容错**: LLM 失败或损坏行跳过并记日志、不标记进度，下次可重试
@@ -497,9 +569,9 @@ except Exception:
 
 Mems 不管理会话上下文。推荐时序：
 
-1. `POST /v1/mems/query` — 召回相关记忆
+1. `POST /v1/memories/search` — 召回相关记忆
 2. 调用方自行组装 prompt 并生成回答
-3. `POST /v1/mems/write` — 将值得记住的内容写入系统
+3. `POST /v1/memories` — 将值得记住的内容写入系统
 
 先记再查或先查再记都可以，由调用方决定。
 
@@ -540,6 +612,9 @@ PostgreSQL service 提供相同环境。Redis、向量库、Embedding 和 LLM �
 ## 9. 启动服务
 
 ```bash
+# 首次初始化（或 --check 只读校验）；API 和 worker 启动不建表
+uv run python scripts/init_db.py
+
 # 开发模式
 uv run python -m mems.main
 
@@ -547,9 +622,18 @@ uv run python -m mems.main
 uvicorn mems.main:app --reload --port 8210
 ```
 
-应用启动只初始化数据库结构，不会自动清库。开发环境需要全量重建时，先停止应用，
-再显式执行 `uv run python scripts/reset_dev_state.py --yes`；该命令删除配置数据库中
-的表、清空配置的 Redis DB、删除 L3 归档文件与所有 Qdrant collection，然后重建结构。
+API 和 worker 启动仅调用 validate_db 做只读结构校验；不建表、不补写标记。
+显式执行 `uv run python scripts/init_db.py` 初始化空库的当前模型、索引约束、V2 版本标记
+和 ready 词法状态；重复执行保留数据，`--check` 只读校验。旧结构或不完整结构会被拒绝；
+项目尚无正式版本，不提供旧库升级、迁移或历史回填脚本；不兼容开发数据显式重置。
+
+开发环境全量重建前停止 API 和全部 worker，再执行
+`uv run python scripts/reset_dev_state.py --yes`；不带 --yes 只预览。
+先检查全部存储，再清理 Redis `mems:*` 键及配置的事件流、Qdrant `agent_*` 集合、L3
+目录内容，最后在 PostgreSQL 同一事务中删除所有 mems_ 前缀表（含废弃旧表），重建当前表及标记。其他数据保留。
+任一步失败停止，可重复执行；跨存储删除不能整体回滚。只允许 development/test，
+test 必须使用 _test 库。不创建演示数据、不调用模型、不自动启动服务。
+建表/校验共享 infrastructure/persistence/schema.py；测试夹具同样使用显式初始化入口。
 
 ---
 
@@ -563,8 +647,9 @@ uvicorn mems.main:app --reload --port 8210
 | `REDIS_HOST/PORT` | Redis 连接 |
 | `QDRANT_URL` / `QDRANT_HOST/PORT` | Qdrant 连接 |
 | `EMBEDDING_PROVIDER` | embedding 模型 (sentence-transformers/openai) |
-| `OPENAI_*` | OpenAI-compatible LLM / embedding 配置 |
-| `LLM_PROVIDER` | 可选 LLM provider；留空禁用蒸馏，设为 `openai` 时需配置 `OPENAI_API_KEY` |
+| `OPENAI_EMBEDDING_*` | OpenAI-compatible Embedding 模型、密钥、地址与超时配置 |
+| `OPENAI_LLM_*` | OpenAI-compatible LLM 密钥、地址、模型与超时配置 |
+| `LLM_PROVIDER` | 可选 LLM provider；留空禁用蒸馏，设为 `openai` 时需配置 `OPENAI_LLM_API_KEY` |
 | `APP_ENV` | development / test / production |
 | `SCHEDULER_ENABLED` | 启用调度器 |
 | `OUTBOX_WORKER_ENABLED` | 是否在 lifespan 内启动进程内 Outbox worker |
@@ -574,6 +659,11 @@ uvicorn mems.main:app --reload --port 8210
 | `REDISTILL_BATCH_SIZE` | 每次手动再蒸馏的硬上限（1-1000） |
 | `HTTP_REQUEST_MAX_BYTES` | HTTP 请求体字节上限，默认 1 MiB |
 | `QUERY_MAX_CHARS` | 查询文本字符上限，默认 8000 |
+| `QUERY_RETRIEVAL_MODE` | hybrid 默认 / l1_hybrid 纯 L1 对照 |
+| `QUERY_LEXICAL_BACKEND` | indexed 默认 / scan 参考与降级 |
+| `QUERY_CANDIDATE_K` | 每路候选默认 64，实际不低于 top_k |
+| `QUERY_RRF_CONSTANT` | 等权 RRF 常数默认 10 |
+| `QUERY_MAX_CONTEXT_CHARS` | 整条正文字符预算硬上限，默认 32000 |
 | `MEMORY_CONTENT_MAX_CHARS` | 记忆正文上限，默认 32000 |
 | `MEMORY_MESSAGE_MAX_COUNT` | 单次写入消息条数上限，默认 100 |
 | `MEMORY_MESSAGE_CONTENT_MAX_CHARS` | 单条消息正文上限，默认 32000 |
@@ -600,4 +690,31 @@ Licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) file for 
 
 ---
 
-*最后更新: 2026-11-29*
+## 13. 蒸馏 V2 契约与数据库校验（2026-12-07）
+
+- 实际提取链路只接受 ExtractionV2 严格 schema，英文指令保留来源语言与逐字证据；
+  不恢复已移除的 LLM 对账提示词。schema 禁止多余字段和数值字符串强转；任一候选失败
+  则整条来源失败，最多两次提取；无有效内容返回空数组，不写说明性摘要或向量事件。
+- Profile/Fact/Event 使用 owner/named 主体；owner 键仅在完整分区内表示所有者。
+  named 键按 NFKC/casefold/空白统一后散列，不合并别名。旧记录为 legacy_unknown，
+  不猜归属。画像唯一键包含 subject_key；未知主体不自动合并到新画像。
+- 关系规则在 domain/services/relation_rules.py。仅 birth_date/birth_place/
+  primary_residence/primary_occupation/primary_tool 单值；primary_* 要有明确主要语义。
+  拥有、喜好、经历和未知关系多值并存，计划/否定/假设/转述保留限定。
+- 上下文只读同 identity、完整 namespace、非空 session_id 的最多四条前文、8000 字符
+  连续完整后缀；当前来源不截断、不读后文或 L2。每项必须引用当前来源；仅实际引用
+  的前文加入 provenance。读取错误失败，不能当无前文。L3 只用已读且验证过的前文。
+- 时间未知为 null，不用 recent 或数据库 created_at 充当发生日期；保留原文时间、
+  日/月/年精度与明确原文日期锚点。证据连续子串校验不等同于语义蕴含证明。
+- mems_l2_evidence 与 L2 和进度在同一事务/savepoint 提交；历史记录不补造证据。
+  流程指纹覆盖提示词/schema/关系与校验代码/上下文策略。旧再蒸馏进度为 legacy。
+  提示词升级不重置 L1 is_distilled，也不自动重蒸馏或切换历史 L2。
+- scripts/init_db.py 显式初始化当前空库，--check 仅做只读校验；API 和 worker
+  启动只检查当前完整结构及版本标记，不用 create_all 修改旧表。
+- 项目尚无正式版本，不提供旧库升级、迁移或历史回填工具。开发数据使用
+  scripts/reset_dev_state.py 显式清空后按当前结构初始化。
+- 词法投影通过来源事务内 sync_projection 维护；未就绪或版本不匹配时 scan 回退。
+  正常 L3 再蒸馏仍通过 POST /v1/redistillation-runs 执行。契约与初始化说明见
+  docs/src/zh/development/distillation.md。
+
+*最后更新: 2026-12-13*

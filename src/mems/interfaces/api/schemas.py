@@ -5,8 +5,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import List, Optional
+from datetime import datetime, timezone
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -64,6 +64,54 @@ class _PartitionRequest(BaseModel):
         return self
 
 
+class MemoryReadRequest(_PartitionRequest):
+    model_config = ConfigDict(extra="forbid")
+
+    tenant_id: str | None = Field(default=None, min_length=1, max_length=_IDENTITY_MAX_LENGTH)
+    user_id: str | None = Field(default=None, min_length=1, max_length=_IDENTITY_MAX_LENGTH)
+    agent_id: str = Field(..., min_length=1, max_length=_IDENTITY_MAX_LENGTH)
+
+    @field_validator("tenant_id", "user_id")
+    @classmethod
+    def validate_tenant(cls, value: str | None) -> str | None:
+        return _validate_optional_identity(value)
+
+    @field_validator("agent_id")
+    @classmethod
+    def validate_identity(cls, value: str) -> str:
+        return _validate_identity(value)
+
+    @field_validator("namespace")
+    @classmethod
+    def validate_namespace(cls, value: list[str]) -> list[str]:
+        return _validate_namespace(value)
+
+
+class MemsKnowledgeReadRequest(MemoryReadRequest):
+    user_id: str = Field(..., min_length=1, max_length=_IDENTITY_MAX_LENGTH)
+    include: list[Literal["profiles", "summaries"]] = Field(
+        default=["profiles", "summaries"], min_length=1, max_length=2
+    )
+    profiles_limit: int = Field(default=100, ge=1, le=100)
+    profiles_cursor: str | None = Field(default=None, min_length=1, max_length=4096)
+    summaries_limit: int = Field(default=10, ge=1, le=100)
+    summaries_cursor: str | None = Field(default=None, min_length=1, max_length=4096)
+
+    @field_validator("include")
+    @classmethod
+    def validate_include(cls, value: list[str]) -> list[str]:
+        if len(value) != len(set(value)):
+            raise ValueError("include must not contain duplicates")
+        return value
+
+    @model_validator(mode="after")
+    def validate_selected_cursors(self):
+        for kind in ("profiles", "summaries"):
+            if kind not in self.include and getattr(self, f"{kind}_cursor") is not None:
+                raise ValueError("cursor requires the corresponding section in include")
+        return self
+
+
 class MemsMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -73,7 +121,7 @@ class MemsMessage(BaseModel):
     )
 
 
-class MemsQueryRequest(_PartitionRequest):
+class MemsSearchRequest(_PartitionRequest):
     model_config = ConfigDict(extra="forbid")
 
     tenant_id: Optional[str] = Field(default=None, min_length=1, max_length=_IDENTITY_MAX_LENGTH)
@@ -81,6 +129,14 @@ class MemsQueryRequest(_PartitionRequest):
     agent_id: str = Field(..., min_length=1, max_length=_IDENTITY_MAX_LENGTH)
     query: str = Field(min_length=1, max_length=settings.QUERY_MAX_CHARS)
     top_k: int = Field(default=5, ge=1, le=100)
+    max_context_chars: int | None = Field(default=None, gt=0, le=settings.QUERY_MAX_CONTEXT_CHARS)
+
+    @field_validator("max_context_chars")
+    @classmethod
+    def validate_context_budget(cls, value: int | None) -> int | None:
+        if value is not None and value > settings.QUERY_MAX_CONTEXT_CHARS:
+            raise ValueError("max_context_chars exceeds server limit")
+        return value
 
     @field_validator("query")
     @classmethod
@@ -179,3 +235,24 @@ class RedistillRequest(_PartitionRequest):
     @classmethod
     def validate_namespace(cls, value: List[str]) -> List[str]:
         return _validate_namespace(value)
+
+    @field_validator("start_date", "end_date")
+    @classmethod
+    def normalize_date(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)
+        return value.astimezone(timezone.utc)
+
+    @model_validator(mode="after")
+    def validate_date_range(self):
+        if self.start_date is not None and self.end_date is not None:
+            if self.start_date > self.end_date:
+                raise ValueError("start_date must not be after end_date")
+        return self
+
+
+class RedistillationRunReadRequest(MemoryReadRequest):
+    tenant_id: str = Field(..., min_length=1, max_length=_IDENTITY_MAX_LENGTH)
+    user_id: str = Field(..., min_length=1, max_length=_IDENTITY_MAX_LENGTH)

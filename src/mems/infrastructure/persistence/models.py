@@ -9,9 +9,28 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import Column, DateTime, Index, UniqueConstraint, text
+from sqlalchemy import ARRAY, Column, DateTime, Index, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
+
+
+class MemsRedistillationRun(SQLModel, table=True):
+    __tablename__ = "mems_redistillation_run"
+
+    id: str = Field(primary_key=True)
+    tenant_id: str
+    user_id: str
+    agent_id: str
+    namespace: str
+    model: str
+    status: str = "running"
+    created_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    completed_at: datetime | None = Field(
+        default=None, sa_column=Column(DateTime(timezone=True), nullable=True)
+    )
+    parameters: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    result: dict[str, Any] | None = Field(default=None, sa_column=Column(JSONB, nullable=True))
+    error_code: str | None = None
 
 
 class MemsL1Episodic(SQLModel, table=True):
@@ -74,10 +93,10 @@ class MemsL1Episodic(SQLModel, table=True):
     )
 
 
-class MemsL2ProfileItem(SQLModel, table=True):
-    """Store stable user profile items such as preferences and habits."""
+class MemsL2Profile(SQLModel, table=True):
+    """Store stable profile assertions such as preferences and habits."""
 
-    __tablename__ = "mems_l2_profile_item"
+    __tablename__ = "mems_l2_profile"
     __table_args__ = (
         Index(
             "ix_l2_profile_lookup",
@@ -85,6 +104,7 @@ class MemsL2ProfileItem(SQLModel, table=True):
             "user_id",
             "agent_id",
             "namespace",
+            "subject_key",
             "category",
             "key",
             "status",
@@ -106,6 +126,7 @@ class MemsL2ProfileItem(SQLModel, table=True):
             "user_id",
             "agent_id",
             "namespace",
+            "subject_key",
             "category",
             "key",
             unique=True,
@@ -119,6 +140,9 @@ class MemsL2ProfileItem(SQLModel, table=True):
     user_id: Optional[str] = None
     agent_id: str
     namespace: Optional[str] = None
+    subject_kind: str = "legacy_unknown"
+    subject_key: Optional[str] = None
+    subject: Optional[str] = None
     category: str
     key: str
     value: str
@@ -180,7 +204,8 @@ class MemsL2Fact(SQLModel, table=True):
             "user_id",
             "agent_id",
             "namespace",
-            "subject",
+            "subject_kind",
+            text("COALESCE(subject_key, subject)"),
             "predicate",
             "object",
             unique=True,
@@ -194,6 +219,8 @@ class MemsL2Fact(SQLModel, table=True):
     user_id: Optional[str] = None
     agent_id: str
     namespace: Optional[str] = None
+    subject_kind: str = "legacy_unknown"
+    subject_key: Optional[str] = None
     subject: str
     predicate: str
     object: str
@@ -237,6 +264,8 @@ class MemsL2Event(SQLModel, table=True):
     user_id: Optional[str] = None
     agent_id: str
     namespace: Optional[str] = None
+    subject_kind: str = "legacy_unknown"
+    subject_key: Optional[str] = None
     subject: str
     action: str
     object: str
@@ -331,11 +360,13 @@ class MemsRedistillProgress(SQLModel, table=True):
 
     __tablename__ = "mems_redistill_progress"
     __table_args__ = (
-        UniqueConstraint("content_hash", "model", name="uq_redistill_hash_model"),
+        UniqueConstraint("content_hash", "model", "pipeline_version", "context_fingerprint", name="uq_redistill_v2"),
     )
 
     id: Optional[int] = Field(default=None, primary_key=True)
     content_hash: str
+    pipeline_version: str = "legacy"
+    context_fingerprint: str = "legacy"
     model: str
     l3_path: Optional[str] = None
     l3_line: Optional[int] = None
@@ -402,3 +433,64 @@ class MemsOutbox(SQLModel, table=True):
         default_factory=lambda: datetime.now(timezone.utc),
         sa_column=Column(DateTime(timezone=True), nullable=False),
     )
+
+
+class MemsLexicalDocument(SQLModel, table=True):
+    """Rebuildable search projection; business tables remain authoritative."""
+
+    __tablename__ = "mems_lexical_document"
+    __table_args__ = (
+        Index("ix_lexical_terms", "terms", postgresql_using="gin"),
+        Index("ix_lexical_entities", "entity_terms", postgresql_using="gin"),
+        Index("ix_lexical_partition", "tenant_id", "user_id", "agent_id", "namespace", "corpus", postgresql_include=["doc_length"]),
+    )
+    record_type: str = Field(primary_key=True)
+    record_id: int = Field(primary_key=True)
+    tenant_id: Optional[str] = None
+    user_id: Optional[str] = None
+    agent_id: str
+    namespace: Optional[str] = None
+    corpus: str
+    terms: List[str] = Field(default_factory=list, sa_column=Column(ARRAY(Text), nullable=False))
+    frequencies: Dict[str, int] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+    doc_length: int
+    entities: List[str] = Field(default_factory=list, sa_column=Column(ARRAY(Text), nullable=False))
+    entity_terms: List[str] = Field(default_factory=list, sa_column=Column(ARRAY(Text), nullable=False))
+    tokenizer_version: str
+    digest: str
+
+
+class MemsLexicalState(SQLModel, table=True):
+    __tablename__ = "mems_lexical_state"
+    id: int = Field(default=1, primary_key=True)
+    tokenizer_version: str
+    status: str = "preparing"
+    progress: Dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
+
+
+class MemsDistillationSchema(SQLModel, table=True):
+    __tablename__ = "mems_distillation_schema"
+    id: int = Field(default=1, primary_key=True)
+    version: int = 2
+
+
+class MemsL2Evidence(SQLModel, table=True):
+    """Internal evidence, committed atomically with the referenced L2 record."""
+    __tablename__ = "mems_l2_evidence"
+    __table_args__ = (UniqueConstraint(
+        "record_type", "record_id", "source_id", "quote_hash", "pipeline_version",
+        "context_fingerprint", name="uq_l2_evidence_v2"),)
+    id: Optional[int] = Field(default=None, primary_key=True)
+    tenant_id: Optional[str] = None
+    user_id: Optional[str] = None
+    agent_id: str
+    namespace: str
+    record_type: str
+    record_id: int
+    source_id: int
+    quote: str
+    quote_hash: str
+    pipeline_version: str
+    context_fingerprint: str
+    l3_path: Optional[str] = None
+    l3_line: Optional[int] = None

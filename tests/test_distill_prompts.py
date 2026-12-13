@@ -1,34 +1,18 @@
-from __future__ import annotations
-
-from mems.domain.services.prompts import (
-    EXTRACTION_SYSTEM_PROMPT,
-    EXTRACTION_USER_PROMPT,
-    RECONCILE_SYSTEM_PROMPT,
-    RECONCILE_USER_PROMPT,
-)
+"""Active extraction instructions are English; data retains its source language."""
+from mems.domain.services.extraction import ExtractionV2, pipeline_fingerprint
+from mems.domain.services.prompts import EXTRACTION_SYSTEM_PROMPT, EXTRACTION_USER_PROMPT
 
 
-def test_extraction_is_context_free():
-    """Extraction must not see existing L2 context or produce conflicts."""
-    assert "Existing L2 Context" not in EXTRACTION_USER_PROMPT
-    assert "conflict_candidates" not in EXTRACTION_SYSTEM_PROMPT
-    assert "__CONTENT__" in EXTRACTION_USER_PROMPT
+def test_extraction_contract_and_no_llm_reconciliation():
+    assert '__INPUT__' in EXTRACTION_USER_PROMPT
+    assert '__SCHEMA__' in EXTRACTION_USER_PROMPT
+    assert 'Reconciliation belongs to deterministic server code' in EXTRACTION_SYSTEM_PROMPT
+    assert set(ExtractionV2.model_fields) == {'discarded', 'profile_updates', 'facts', 'events', 'summary_claims'}
 
 
-def test_extraction_guards_against_hallucination():
-    """Extraction prompt requires verbatim evidence and no invented facts."""
-    assert "不得臆造" in EXTRACTION_SYSTEM_PROMPT
-    assert "逐字" in EXTRACTION_SYSTEM_PROMPT
-    assert "confidence" in EXTRACTION_SYSTEM_PROMPT
-
-
-def test_reconcile_handles_multi_value_and_complete_output():
-    """Reconcile must allow multi-value predicates and output full JSON."""
-    assert "多值谓词" in RECONCILE_SYSTEM_PROMPT
-    assert "输出完整 JSON" in RECONCILE_SYSTEM_PROMPT
-    assert "conflict_candidates" in RECONCILE_SYSTEM_PROMPT
-
-
-def test_reconcile_user_has_markers():
-    assert "__CANDIDATES__" in RECONCILE_USER_PROMPT
-    assert "__EXISTING_CONTEXT__" in RECONCILE_USER_PROMPT
+def test_english_instructions_preserve_language_and_evidence():
+    assert not any('\u4e00' <= c <= '\u9fff' for c in EXTRACTION_SYSTEM_PROMPT + EXTRACTION_USER_PROMPT)
+    for phrase in ('contiguous verbatim', 'language of their supporting source', 'name=null', 'time=null', 'empty arrays'):
+        assert phrase in EXTRACTION_SYSTEM_PROMPT
+    assert pipeline_fingerprint() == pipeline_fingerprint()
+    assert pipeline_fingerprint().startswith('v2:')

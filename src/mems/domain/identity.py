@@ -113,17 +113,15 @@ class MemoryIdentity(BaseModel):
         )
 
     def filter_fields(self) -> dict[str, Any]:
-        """Return non-None tenant/user/namespace fields for SQL/Qdrant filtering.
+        """Return exact tenant/user/namespace fields for vector filtering.
 
-        返回用于 SQL/Qdrant 过滤的非空身份字段。
+        返回用于向量过滤的精确租户、用户与 namespace 字段，None 表示匹配空值。
         """
-        fields: dict[str, Any] = {}
-        if self.tenant_id is not None:
-            fields["tenant_id"] = self.tenant_id
-        if self.user_id is not None:
-            fields["user_id"] = self.user_id
-        fields["namespace"] = self.namespace_key
-        return fields
+        return {
+            "tenant_id": self.tenant_id,
+            "user_id": self.user_id,
+            "namespace": self.namespace_key,
+        }
 
     def as_dict(self) -> dict[str, Any]:
         """Return all identity fields as a plain dictionary."""

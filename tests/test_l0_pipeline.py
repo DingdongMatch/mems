@@ -19,7 +19,6 @@ import mems.worker as worker_module
 from mems.config import settings
 from mems.domain.identity import MemoryNamespace
 from mems.infrastructure.external import embedding as embedding_module
-from mems.infrastructure.external import llm_client as llm_module
 from mems.infrastructure.external import vector_service as vector_module
 from mems.infrastructure.external.embedding import OpenAIEmbeddingProvider
 from mems.infrastructure.external.redis_service import RedisService
@@ -34,13 +33,13 @@ def test_pipeline_disabled_by_default(test_app):
 
     with TestClient(app) as client:
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_no_pipe",
                 "messages": [{"role": "user", "content": "Hello"}],
             },
         )
-        assert response.status_code == 200
+        assert response.status_code == 201
 
     assert redis_service.pipeline_events == []
 
@@ -55,7 +54,7 @@ def test_pipeline_publishes_write_and_append_events(test_app, monkeypatch):
 
     with TestClient(app) as client:
         first = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "tenant_id": "tenant_demo",
                 "user_id": "user_alice",
@@ -67,7 +66,7 @@ def test_pipeline_publishes_write_and_append_events(test_app, monkeypatch):
             },
         )
         second = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "tenant_id": "tenant_demo",
                 "user_id": "user_alice",
@@ -77,8 +76,8 @@ def test_pipeline_publishes_write_and_append_events(test_app, monkeypatch):
                 "messages": [{"role": "user", "content": "Also like Chinese."}],
             },
         )
-        assert first.status_code == 200
-        assert second.status_code == 200
+        assert first.status_code == 201
+        assert second.status_code == 201
 
         status = client.get("/v1/mems/status").json()
         assert status["pipeline"]["l0_pipeline_enabled"] is True
@@ -559,7 +558,7 @@ async def test_lifespan_cleans_up_after_startup_failure(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "OUTBOX_WORKER_ENABLED", False)
     monkeypatch.setattr(settings, "SCHEDULER_ENABLED", True)
     monkeypatch.setattr(settings, "ARCHIVE_STORAGE_PATH", str(tmp_path))
-    monkeypatch.setattr(main_module, "init_db", lambda: None)
+    monkeypatch.setattr(main_module, "validate_db", lambda: None)
     monkeypatch.setattr(main_module.scheduler_service, "add_archive_job", lambda *a, **k: None)
     monkeypatch.setattr(main_module.scheduler_service, "shutdown", lambda: record("scheduler"))
 
@@ -570,7 +569,7 @@ async def test_lifespan_cleans_up_after_startup_failure(monkeypatch, tmp_path):
     for name in ("redis", "vector", "embedding", "llm"):
         monkeypatch.setattr(
             main_module,
-            f"close_{name}_service" if name != "llm" else "close_llm_client",
+            f"close_{name}_service",
             lambda name=name: record(name),
         )
     monkeypatch.setattr(main_module.engine, "dispose", lambda: record("engine"))
@@ -597,7 +596,7 @@ async def test_worker_sigterm_stops_and_closes_resources(monkeypatch):
     monkeypatch.setattr(
         loop, "remove_signal_handler", lambda signum: removed.append(signum)
     )
-    monkeypatch.setattr(worker_module, "init_db", lambda: None)
+    monkeypatch.setattr(worker_module, "validate_db", lambda: None)
 
     class FakeWorker:
         async def run_forever(self, poll_interval):
@@ -611,7 +610,7 @@ async def test_worker_sigterm_stops_and_closes_resources(monkeypatch):
     for name in ("redis", "vector", "embedding", "llm"):
         monkeypatch.setattr(
             worker_module,
-            f"close_{name}_service" if name != "llm" else "close_llm_client",
+            f"close_{name}_service",
             lambda name=name: record(name),
         )
     monkeypatch.setattr(worker_module.engine, "dispose", lambda: record("engine"))
@@ -690,7 +689,7 @@ async def test_sentence_transformers_load_is_locked_and_encoding_is_offloaded(mo
 
 
 @pytest.mark.asyncio
-async def test_vector_and_llm_clients_close_idempotently(monkeypatch):
+async def test_vector_client_closes_idempotently():
     class StubClient:
         def __init__(self):
             self.close_calls = 0
@@ -705,23 +704,53 @@ async def test_vector_and_llm_clients_close_idempotently(monkeypatch):
     await vector.aclose()
     assert vector_stub.close_calls == 1
 
-    llm_stub = StubClient()
-    monkeypatch.setattr(llm_module, "_client", llm_stub)
-    await llm_module.close_llm_client()
-    await llm_module.close_llm_client()
-    assert llm_stub.close_calls == 1
+
+@pytest.mark.asyncio
+async def test_qdrant_search_filters_all_l2_types_and_keeps_legacy_l1():
+    class StubClient:
+        def __init__(self):
+            self.filters = []
+
+        async def query_points(self, **kwargs):
+            self.filters.append(kwargs["query_filter"])
+            return SimpleNamespace(points=[])
+
+    from types import SimpleNamespace
+
+    stub = StubClient()
+    vector = vector_module.VectorService()
+    vector._client = stub
+    await vector.search(
+        "agent_a", [1.0], memory_type="l2", filters={"tenant_id": None, "user_id": None}
+    )
+    await vector.search(
+        "agent_a", [1.0], memory_type="l1_episodic",
+        filters={"tenant_id": None, "user_id": None},
+    )
+
+    l2_filter, l1_filter = stub.filters
+    expected = {"l2_profile", "l2_fact", "l2_event", "l2_summary"}
+    assert set(l2_filter.must[-1].match.any) == expected
+    assert set(l1_filter.must_not[0].match.any) == expected
+    assert [condition.is_empty.key for condition in l2_filter.must[:-1]] == ["tenant_id", "user_id"]
+    assert [condition.is_empty.key for condition in l1_filter.must] == ["tenant_id", "user_id"]
 
 
-def test_openai_embedding_uses_common_credentials_and_base_url(monkeypatch):
+def test_openai_embedding_uses_its_independent_configuration(monkeypatch):
     monkeypatch.setattr(settings, "EMBEDDING_PROVIDER", "openai")
-    monkeypatch.setattr(settings, "OPENAI_EMBEDDING_API_KEY", "")
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", SecretStr("shared-key"))
-    monkeypatch.setattr(settings, "OPENAI_EMBEDDING_BASE_URL", "")
-    monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://common.example/v1")
+    monkeypatch.setattr(settings, "OPENAI_EMBEDDING_API_KEY", SecretStr("embed-key"))
+    monkeypatch.setattr(settings, "OPENAI_EMBEDDING_BASE_URL", "https://embed.example/v1")
+    monkeypatch.setattr(settings, "OPENAI_EMBEDDING_MODEL", "embed-model")
+    monkeypatch.setattr(settings, "OPENAI_EMBEDDING_TIMEOUT", 12.5)
+    monkeypatch.setattr(settings, "OPENAI_LLM_API_KEY", SecretStr("llm-key"))
+    monkeypatch.setattr(settings, "OPENAI_LLM_BASE_URL", "https://llm.example/v1")
+    monkeypatch.setattr(settings, "OPENAI_LLM_TIMEOUT", 240)
     provider = embedding_module.get_embedding_provider()
     assert isinstance(provider, OpenAIEmbeddingProvider)
-    assert provider.api_key == "shared-key"
-    assert provider.base_url == "https://common.example/v1"
+    assert provider.api_key == "embed-key"
+    assert provider.base_url == "https://embed.example/v1"
+    assert provider.model == "embed-model"
+    assert provider.timeout == 12.5
 
 
 @pytest.mark.parametrize("operation", ["write", "append_messages"])

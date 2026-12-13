@@ -1,13 +1,17 @@
-# Query — 记忆召回
+# 召回记忆
 
-## Endpoint
+HTTP 处理方法和应用方法统一命名为 `search`，请求/响应模型为 `MemsSearchRequest` 与 `MemsSearchResponse`。
+
+直接查看结构化用户画像与摘要请使用 [读取 L2 知识](/zh/api/knowledge-read)。
+
+## 接口
 
 | 项 | 值 |
 | --- | --- |
-| URI | `/v1/mems/query` |
+| URI | `/v1/memories/search` |
 | 方法 | `POST` |
 | Content-Type | `application/json` |
-| 默认 Base URL | `http://localhost:8210` |
+| 默认地址 | `http://localhost:8210` |
 
 跨 L0 热快照、活跃 L1 情景记录与 L2 蒸馏知识召回记忆。Mems 返回的是
 **Memory Candidate**；是否进入 Context、如何排序展示由调用方决定，Mems
@@ -25,6 +29,7 @@
 | `user_id` | string | 否 | `null` | — | 用户硬边界；多用户场景必须显式传入 |
 | `namespace` | string[] | 否 | `[]` | 最多 16 段，每段非空且不超过 128 字符 | 通用业务上下文的精确存储分区 |
 | `top_k` | number | 否 | `5` | 1-100 | 本次最多返回的候选条数 |
+| `max_context_chars` | integer 或 null | 否 | 服务端上限（默认 `32000`） | 正数且不超过服务端上限 | 正文字符预算，含记录间两个换行 |
 
 identity 与 namespace 组合后的规范 JSON 键（包括版本标记和路径分隔符）最多为 **512 个 UTF-8 字节**；超过限制返回 HTTP 422。此限制也适用于省略 namespace 时的默认分区。
 
@@ -33,7 +38,7 @@ identity 与 namespace 组合后的规范 JSON 键（包括版本标记和路径
 [记忆召回协议](/zh/introduction/memory-recall-protocol)）：
 
 - `session_id`：写入侧动作溯源，不作为召回过滤/隔离字段；
-- `memory_types`：来源过滤，规划中；当前总是跨 L0/L1/L2 召回；
+- `memory_types`：来源过滤，规划中；服务端默认跨 L0/L1/L2 召回；
 - `time_range`：L3 归档召回的时间范围，规划中；
 - `state` / `messages` / `system_prompt` / `current_plan` / `tools` 等运行时状态：
   明确不做；
@@ -52,7 +57,7 @@ identity 与 namespace 组合后的规范 JSON 键（包括版本标记和路径
 ```
 
 ```bash
-curl -X POST http://localhost:8210/v1/mems/query \
+curl -X POST http://localhost:8210/v1/memories/search \
   -H "Content-Type: application/json" \
   -d '{
     "tenant_id": "tenant-001",
@@ -73,8 +78,8 @@ curl -X POST http://localhost:8210/v1/mems/query \
   "results": [
     {
       "source": "l2_profile",
-      "content": "like language Java",
-      "score": 1.18,
+      "content": "category: like\nkey: language\nvalue: Java",
+      "score": 1.0,
       "source_l1_ids": [102, 231],
       "created_at": "2026-04-01T10:00:00Z",
       "tenant_id": "tenant-001",
@@ -83,7 +88,7 @@ curl -X POST http://localhost:8210/v1/mems/query \
     {
       "source": "l1_episodic",
       "content": "user: 我之前用 Java 写过订单系统\nassistant: 已记住",
-      "score": 1.02,
+      "score": 0.8,
       "source_l1_ids": [102],
       "session_id": "session-007",
       "created_at": "2026-03-20T08:00:00Z",
@@ -109,7 +114,7 @@ curl -X POST http://localhost:8210/v1/mems/query \
 | --- | --- | --- |
 | `source` | string | 来源类型：`l0_hot` / `l1_episodic` / `l2_profile` / `l2_fact` / `l2_event` / `l2_summary` |
 | `content` | string | 可读记忆文本 |
-| `score` | number | 综合排序分，组成随来源不同；只用于本次召回内排序 |
+| `score` | number | 归一化 RRF 分与可选重叠惩罚；只用于本次召回内排序 |
 | `created_at` | string \| null | 时间上下文；L0 无此值，L2 Profile/Fact 实际为 `last_verified_at`（详见下文） |
 | `source_l1_ids` | number[] | 证据链路：本条记忆对应的 L1 记录 id（L2 结果用于溯源，L1 结果通常为其自身 id） |
 | `session_id` | string \| null | 来源会话；仅 L0/L1 结果有值 |
@@ -129,46 +134,51 @@ curl -X POST http://localhost:8210/v1/mems/query \
 | --- | --- | --- |
 | `l0_hot` | 该会话活跃快照的记忆文本 | 无（不返回） |
 | `l1_episodic` | 原始记忆文本（由消息折叠而成或写入的 content） | 记录创建时间 |
-| `l2_profile` | 画像文本（category/key/value 拼接） | `last_verified_at`（最近验证时间） |
+| `l2_profile` | 带标签的 subject/category/key/value 字段 | `last_verified_at`（最近验证时间） |
 | `l2_fact` | 事实文本（subject/predicate/object 拼接） | `last_verified_at` |
-| `l2_event` | 事件文本 | 事件记录时间 |
+| `l2_event` | 带标签的 subject/action/object/time_hint 字段 | 记录创建时间，不是事件发生时间 |
 | `l2_summary` | 摘要内容 | 摘要创建时间 |
 
 ## 检索行为
 
-### 当前召回范围
+所有来源精确匹配 tenant、user、agent 和完整 namespace，包括空值 identity。
+每路候选数与输出数独立，取 `max(QUERY_CANDIDATE_K, top_k)`，默认 64。
 
-```text
-L0：Redis 活跃快照 → 词法重叠
-L1：Qdrant 向量召回活跃（未归档）L1 记录
-L2：Profile/Fact/Event 走 SQL 候选 + 词法/因子排序；
-     Summary 走 Qdrant 向量召回
-```
+- L1 向量和精确 BM25 使用等权 RRF 融合，默认 `sum(1/(10+rank))`。
+- L2 先融合全量有效画像/事实、事件、摘要 BM25、全部 L2 知识向量和完整实体匹配，
+  再作为**一路**与 L1 向量、L1 BM25、L0 BM25 全局融合。不预截断到最近记录，
+  不叠加置信度、重要度、意图、新鲜度或验证衰减加分。
+- L2 向量仅作为候选：命中后按完整 tenant/user/agent/namespace 回查当前 SQL
+  来源，已失效画像/事实不会返回。Outbox 同步是最终一致；新 L2 记录在写入事务内
+  入队向量同步事件。
+- 事件 `time_hint` 同时进入检索和正文；`created_at` 仍为记录创建时间，不作事件发生时间。
+- 实体来自画像/事实/事件中明确的 named 主体与事实 object，使用 NFKC、大小写折叠、统一空白、
+  词边界和通用称谓/代词排除。先索引候选词再验证完整实体，不推断别名或关系跳转。
+- 每请求最多生成一次查询向量，两路复用，兼容无 `memory_type` 的旧 L1 payload。
+  SQL 过滤孤儿/归档向量，有界分页补取；两路 Qdrant 查询并行执行。向量同分按 UUID，词法及融合按来源类型/ID。
+- 完全相同记录或正文去重，同分优先持久来源，不合并被删记录来源。
+  同源但正文互补的事实保留。混合模式按候选池最大分归一化，再减去
+  `0.15 × 与已选结果最大的来源集合 Jaccard`。纯 L1 模式关闭重叠惩罚。
+  不自动补取 L2 来源原文。
 
-行为细节：
+`max_context_chars` 按 Python Unicode 码点计数，含正文之间两个换行，不含元数据。
+省略或 null 使用服务端上限。按排名放入完整记录，放不下则跳过并继续，不截断正文，
+允许空结果。`total` 等于实际返回数量。字符数、UTF-8 字节数均不等于模型 token 数；
+score 仅为本次排序信号，不是概率或事实正确性。
 
-- 已归档 L1（L3）默认不参与在线召回；归档召回需显式 `time_range`（规划中）；
-- 向量搜索与 L2 SQL 候选都有内部候选上限，最终统一排序后截取 `top_k`；
-- L0 快照按会话保存，查询会看到该 agent 各活跃会话的快照（有词法重叠才会
-  返回）；
-- 多用户场景应传入目标 `user_id`（必要时还有 `tenant_id`）以定位对应身份分区；缺省值
-  指向独立的空值分区，不会作为通配符（见 [Identity Model](/zh/integration/identity-model)）。
+### 服务端模式与数据库词法索引
 
-### score 的组成
+`QUERY_RETRIEVAL_MODE=hybrid` 默认跨 L0/L1/L2；`l1_hybrid` 只保留 L1 向量和 BM25。
+`QUERY_LEXICAL_BACKEND=indexed` 使用事务性派生投影及 PostgreSQL 原生 GIN 数组索引。
+索引未完成或版本不匹配时明确回退扫描；`scan` 是正确性参考和运维回退。
+以上为服务端配置，不是请求字段。
 
-`score` 是排序分，不是概率、不是事实正确性：
-
-| source | 因子 |
-| --- | --- |
-| `l0_hot` | 词法重叠 |
-| `l1_episodic` | 向量相似度 + 词法重叠 + 意图加分 + 新鲜度 |
-| `l2_profile` / `l2_fact` | confidence + 词法重叠（先乘验证衰减）+ 意图加分 + 新鲜度 |
-| `l2_event` | importance + 词法重叠 + 意图加分 + 新鲜度 |
-| `l2_summary` | 词法重叠 / 向量相似度（先乘验证衰减）+ 意图加分 + 新鲜度 |
-
-各来源 base 归一化到 0-1 后叠加意图/新鲜度加分，因此最终值可能大于 1。权重是
-内部实现，可能调整。详见
-[MRP 4.3](/zh/introduction/memory-recall-protocol)。
+ASCII 整词和连续 CJK bigram 保留文档词频，查询词去重；BM25 固定 `k1=1.2、b=0.75`。
+L1 和有效 L2 为独立语料组。OR 命中文档全部评分后再取候选；N 和平均长度包含
+组内所有有效文档（含零词项）。就绪状态、统计、DF 和评分在同一 SQL 语句快照读取，
+随后回查业务原表获取正文及来源。面向单个 identity＋namespace 分区万条以内；
+统计仍聚合分区元数据，高频词可能命中并评分大量文档。
+详见[词法索引说明](/zh/development/lexical-index)。
 
 ## 错误
 
@@ -177,6 +187,7 @@ L2：Profile/Fact/Event 走 SQL 候选 + 词法/因子排序；
 | 缺少 `agent_id` / `query` | `422` | FastAPI 校验失败，响应体为 `detail` 数组 |
 | `query` 为空白字符串 | `422` | 服务端 strip 后拒绝 |
 | `top_k` 超出 1-100 | `422` | 校验失败 |
+| `max_context_chars` 非正数或超过服务端上限 | `422` | 预算校验失败 |
 | 内部服务异常 | `500` | `detail` 返回通用内部错误，诊断详情记录在服务端日志中 |
 
 > Redis 故障时跳过 L0，继续召回持久化的 L1/L2。Embedding 或向量检索故障时
@@ -189,5 +200,5 @@ L2：Profile/Fact/Event 走 SQL 候选 + 词法/因子排序；
 
 - Query 返回的是候选，Context 组装、prompt 构建与最终 Memory Selection 由调用方完成；
 - 需要对召回结果做证据展示时，使用 `source_l1_ids` 追溯 L1 原文；
-- 同一条内容可能同时出现在 L0（热快照）与 L1（主记录），调用方可按需去重；
+- 完全相同的返回正文会在 L0 与持久来源之间去重；
 - 当前无鉴权头；请在网关层完成认证。

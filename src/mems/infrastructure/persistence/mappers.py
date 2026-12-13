@@ -6,7 +6,12 @@ from mems.domain.archive import ArchiveBatch
 from mems.domain.knowledge import ConflictLog, Event, Fact, Profile, Summary
 from mems.domain.memory import EpisodicMemory
 from mems.domain.outbox import OutboxEvent, OutboxEventType
+from mems.domain.redistillation import RedistillationRun
 from mems.infrastructure.persistence import models as orm
+
+
+def redistillation_run_from_orm(row: orm.MemsRedistillationRun) -> RedistillationRun:
+    return RedistillationRun.model_validate(row.model_dump())
 
 
 def episodic_from_orm(row: orm.MemsL1Episodic) -> EpisodicMemory:
@@ -55,13 +60,16 @@ def episodic_to_orm(
     return row
 
 
-def profile_from_orm(row: orm.MemsL2ProfileItem) -> Profile:
+def profile_from_orm(row: orm.MemsL2Profile) -> Profile:
     return Profile(
         id=row.id,
         tenant_id=row.tenant_id,
         user_id=row.user_id,
         agent_id=row.agent_id,
         namespace=row.namespace,
+        subject_kind=row.subject_kind,
+        subject_key=row.subject_key,
+        subject=row.subject,
         category=row.category,
         key=row.key,
         value=row.value,
@@ -75,11 +83,14 @@ def profile_from_orm(row: orm.MemsL2ProfileItem) -> Profile:
     )
 
 
-def profile_to_orm(profile: Profile, row: orm.MemsL2ProfileItem) -> orm.MemsL2ProfileItem:
+def profile_to_orm(profile: Profile, row: orm.MemsL2Profile) -> orm.MemsL2Profile:
     row.tenant_id = profile.tenant_id
     row.user_id = profile.user_id
     row.agent_id = profile.agent_id
     row.namespace = profile.namespace
+    row.subject_kind = profile.subject_kind
+    row.subject_key = profile.subject_key
+    row.subject = profile.subject
     row.category = profile.category
     row.key = profile.key
     row.value = profile.value
@@ -100,6 +111,8 @@ def fact_from_orm(row: orm.MemsL2Fact) -> Fact:
         user_id=row.user_id,
         agent_id=row.agent_id,
         namespace=row.namespace,
+        subject_kind=row.subject_kind,
+        subject_key=row.subject_key,
         subject=row.subject,
         predicate=row.predicate,
         object=row.object,
@@ -119,6 +132,8 @@ def fact_to_orm(fact: Fact, row: orm.MemsL2Fact) -> orm.MemsL2Fact:
     row.user_id = fact.user_id
     row.agent_id = fact.agent_id
     row.namespace = fact.namespace
+    row.subject_kind = fact.subject_kind
+    row.subject_key = fact.subject_key
     row.subject = fact.subject
     row.predicate = fact.predicate
     row.object = fact.object
@@ -140,6 +155,8 @@ def event_from_orm(row: orm.MemsL2Event) -> Event:
         user_id=row.user_id,
         agent_id=row.agent_id,
         namespace=row.namespace,
+        subject_kind=row.subject_kind,
+        subject_key=row.subject_key,
         subject=row.subject,
         action=row.action,
         object=row.object,
@@ -156,6 +173,8 @@ def event_to_orm(event: Event, row: orm.MemsL2Event) -> orm.MemsL2Event:
     row.user_id = event.user_id
     row.agent_id = event.agent_id
     row.namespace = event.namespace
+    row.subject_kind = event.subject_kind
+    row.subject_key = event.subject_key
     row.subject = event.subject
     row.action = event.action
     row.object = event.object

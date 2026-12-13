@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from mems.interfaces.api.schemas import (
-    MemsQueryRequest,
+    MemsSearchRequest,
     MemsWriteRequest,
     RedistillRequest,
 )
@@ -29,11 +29,11 @@ def test_demo_uses_current_identity_and_namespace_schema(monkeypatch, capsys):
 
     def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        if request.url.path == "/v1/mems/write":
+        if request.url.path == "/v1/memories":
             MemsWriteRequest.model_validate_json(request.content)
-            return httpx.Response(200, json={"success": True})
-        if request.url.path == "/v1/mems/query":
-            MemsQueryRequest.model_validate_json(request.content)
+            return httpx.Response(201, json={"success": True})
+        if request.url.path == "/v1/memories/search":
+            MemsSearchRequest.model_validate_json(request.content)
             return httpx.Response(
                 200,
                 json={
@@ -50,7 +50,7 @@ def test_demo_uses_current_identity_and_namespace_schema(monkeypatch, capsys):
             )
         if request.url.path == "/v1/mems/status":
             return httpx.Response(200, json={"status": "healthy", "pipeline": {}})
-        if request.url.path == "/v1/mems/redistill":
+        if request.url.path == "/v1/redistillation-runs":
             RedistillRequest.model_validate_json(request.content)
             payload = json.loads(request.content)
             assert payload == {
@@ -60,7 +60,7 @@ def test_demo_uses_current_identity_and_namespace_schema(monkeypatch, capsys):
                 "namespace": ["demos", "quick-start"],
                 "min_importance": 0.0,
             }
-            return httpx.Response(200, json={"success": True, "processed": 0})
+            return httpx.Response(201, json={"success": True, "processed": 0})
         raise AssertionError(f"Unexpected request: {request.url}")
 
     original_client = httpx.Client

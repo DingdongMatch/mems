@@ -1,6 +1,6 @@
 """Minimal Mems demo: write a memory, recall it, inspect status.
 
-最小化 Mems 演示：写入一条记忆 → 召回 → 查看状态 → 触发再蒸馏（无归档时为 no-op）。
+最小化 Mems 演示：写入一条记忆 → 召回 → 查看状态 → 尝试再蒸馏（需启用 LLM，无归档时不处理数据）。
 
 先启动服务（uv run python -m mems.main），再运行本脚本：
     uv run python scripts/demo.py
@@ -21,7 +21,7 @@ def main() -> None:
     with httpx.Client(base_url=base, timeout=30.0) as client:
         print("== 1. write ==")
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "tenant_id": "demo-tenant",
                 "agent_id": "demo-agent",
@@ -41,7 +41,7 @@ def main() -> None:
 
         print("\n== 2. query ==")
         response = client.post(
-            "/v1/mems/query",
+            "/v1/memories/search",
             json={
                 "tenant_id": "demo-tenant",
                 "agent_id": "demo-agent",
@@ -64,9 +64,9 @@ def main() -> None:
         print(f"status: {status['status']}")
         print(f"pipeline: {status['pipeline']}")
 
-        print("\n== 4. redistill (no-op without archived records) ==")
+        print("\n== 4. redistill (requires LLM; no work without archives) ==")
         response = client.post(
-            "/v1/mems/redistill",
+            "/v1/redistillation-runs",
             json={
                 "tenant_id": "demo-tenant",
                 "user_id": "demo-user",

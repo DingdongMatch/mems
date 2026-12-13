@@ -110,8 +110,7 @@ Notes:
 - when the database is unhealthy, SQL-derived pipeline fields are `null` and the
   endpoint still returns HTTP 200 with the component checks;
 - `pending_archive` treats a record as expired when `created_at < now - ARCHIVE_DAYS`;
-- the `stale_*` threshold is fixed at 365 days (`STALE_MEMORY_DAYS`), matching
-  the verification-decay effect on ranking;
+- the `stale_*` threshold is fixed at 365 days (`STALE_MEMORY_DAYS`), for monitoring only; this does not change recall ranking;
 - `summary_items` counts all Summaries (including those still waiting for
   vector sync), not only active items.
 
@@ -136,3 +135,5 @@ Notes:
 Component-level exceptions do not make the whole endpoint return 500: the
 corresponding check is marked `unhealthy` with a `detail`, and the overall
 `status` is downgraded according to the rules above.
+
+The version is a development build identifier, not an indication of a stable release.

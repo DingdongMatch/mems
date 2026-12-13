@@ -25,7 +25,7 @@ from mems.infrastructure.persistence.repositories.base import SqlRepository
 orm = cast(Any, models)
 IDENTITY_COLUMNS = ("tenant_id", "user_id", "agent_id", "namespace")
 KNOWLEDGE_MODELS = (
-    (orm.MemsL2ProfileItem, "profile", "last_verified_at"),
+    (orm.MemsL2Profile, "profile", "last_verified_at"),
     (orm.MemsL2Fact, "fact", "last_verified_at"),
     (orm.MemsL2Event, "event", "created_at"),
     (orm.MemsL2Summary, "summary", "last_verified_at"),
@@ -337,7 +337,7 @@ class SqlConsoleReadRepository(SqlRepository):
     def knowledge(
         self, scope: ConsoleScope, kind: str, limit: int, before_id: int | None
     ) -> list[ConsoleKnowledgeItem]:
-        model = orm.MemsL2ProfileItem if kind == "profile" else orm.MemsL2Summary
+        model = orm.MemsL2Profile if kind == "profile" else orm.MemsL2Summary
         fields = [
             model.id,
             model.tenant_id,
@@ -348,13 +348,14 @@ class SqlConsoleReadRepository(SqlRepository):
             model.last_verified_at,
         ]
         if kind == "profile":
-            fields.extend([model.value.label("summary"), model.first_seen_at, model.version])
+            fields.extend([model.value.label("summary"), model.first_seen_at, model.version, model.subject, model.subject_kind])
         else:
             fields.extend(
                 [
                     model.content.label("summary"),
                     model.created_at.label("first_seen_at"),
                     literal(None).label("version"),
+                    literal(None).label("subject"), literal(None).label("subject_kind"),
                 ]
             )
         predicates = self._where(model, scope) + self._active(model, kind)
@@ -368,6 +369,7 @@ class SqlConsoleReadRepository(SqlRepository):
                 id=row.id,
                 kind=kind,
                 summary=row.summary,
+                subject=row.subject, subject_kind=row.subject_kind,
                 source_l1_ids=row.source_l1_ids or [],
                 first_seen_at=row.first_seen_at,
                 last_verified_at=row.last_verified_at,

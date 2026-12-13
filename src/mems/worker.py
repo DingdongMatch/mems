@@ -9,11 +9,11 @@ import signal
 
 from mems.config import settings
 from mems.infrastructure.external.embedding import close_embedding_service
-from mems.infrastructure.external.llm_client import close_llm_client
+from mems.infrastructure.external.llm import close_llm_service
 from mems.infrastructure.external.observability import configure_logging
 from mems.infrastructure.external.redis_service import close_redis_service
 from mems.infrastructure.external.vector_service import close_vector_service
-from mems.infrastructure.persistence.database import engine, init_db
+from mems.infrastructure.persistence.database import engine, validate_db
 from mems.interfaces.bootstrap import build_outbox_worker
 
 
@@ -34,7 +34,7 @@ async def _run() -> None:
     stop_task = None
     installed_signals: list[signal.Signals] = []
     try:
-        init_db()
+        validate_db()
         loop = asyncio.get_running_loop()
         stop = asyncio.Event()
         for signum in (signal.SIGTERM, signal.SIGINT):
@@ -65,7 +65,7 @@ async def _run() -> None:
         await _cleanup("Redis", close_redis_service)
         await _cleanup("vector store", close_vector_service)
         await _cleanup("embedding provider", close_embedding_service)
-        await _cleanup("LLM client", close_llm_client)
+        await _cleanup("LLM provider", close_llm_service)
         await _cleanup("database engine", engine.dispose)
 
 

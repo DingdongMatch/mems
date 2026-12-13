@@ -4,135 +4,67 @@
 [![Lint](https://github.com/DingdongMatch/mems/actions/workflows/lint.yml/badge.svg)](https://github.com/DingdongMatch/mems/actions/workflows/lint.yml)
 [![Type Check](https://github.com/DingdongMatch/mems/actions/workflows/typecheck.yml/badge.svg)](https://github.com/DingdongMatch/mems/actions/workflows/typecheck.yml)
 
-> A layered, self-distilling, century-scale memory system for AI agents.
+> Layered memory infrastructure for AI agents.
 
-Mems is an industrial-grade memory infrastructure for AI agents. Through a four-layer hot/cold-decoupled architecture, it provides a memory foundation with personality consistency, low-cost retrieval, and structured evolution.
+Mems stores memories, recalls relevant evidence, and distills source material into profiles, facts, events, and summaries. The caller manages conversation context, prompts, task state, and final decisions.
 
-[中文](README_zh.md)
+**Status: experimental development; no official release.** APIs, configuration, and database schemas may change. Development data is disposable: use a clean database when the schema changes. There are no database upgrade, migration, or historical backfill scripts. The package version identifies development builds, not a stable release.
 
-Docs: https://dingdongmatch.github.io/mems/
+[中文](README_zh.md) · [Documentation](https://dingdongmatch.github.io/mems/)
 
-## Core Design Philosophy: Why Mems
+## How it works
 
-Unlike a single-layer vector database or basic RAG stack, Mems is designed to control memory entropy in long-running agents:
+| Layer | What it keeps | Storage |
+| --- | --- | --- |
+| L0: hot cache | Recent memory snapshots with a TTL | Redis |
+| L1: episodic ledger | Original memory text and structured source messages | PostgreSQL, with Qdrant vector replicas |
+| L2: distilled knowledge | Profiles, facts, events, summaries, and source references | PostgreSQL, with Qdrant vector replicas |
+| L3: archive | Original records for long-term reading and manual re-distillation | JSONL files |
 
-- **⚡ Instant working memory (L0)**: Redis-based high-speed context cache that ensures millisecond-level response within the current session.
-- **🧠 Asynchronous knowledge distillation (L2)**: An automated LLM pipeline that extracts stable semantic facts from raw L1 narratives, enabling evolution from experience to cognition.
-- **🔍 Evidence grounding**: L2 distilled outputs stay strongly linked to the original L1 source material, avoiding black-box knowledge and keeping every inference traceable.
-- **📜 Century-scale archive (L3)**: A text-first strategy that turns ultra-long-term memory into persistent JSONL files, resisting hardware turnover and format obsolescence.
-- **🛡️ Consistent memory partitioning**: Tenant/User/Agent identity and optional caller-provided namespace paths are applied across storage adapters; business authorization stays in the caller application.
-- **🔌 Atomic integration**: An extremely compact API design centered on `Remember -> Recall`.
+A write commits L1 and its Outbox events in one transaction, then attempts the L0 cache update. A worker synchronizes vectors, distills knowledge when enabled, and archives older records. Recall combines L0/L1/L2 candidates using lexical and vector retrieval. SQL is the authority for persistent records.
 
-## Architecture Snapshot
+Tenant, user, agent, and optional namespace paths select an exact memory partition. The caller must authorize that identity and business context before calling Mems.
 
-```text
-Third-party Agent
-  |-- POST /v1/mems/write --> L1 SQL + Outbox (durable master record)
-  |                           |-- L0 Redis (best-effort hot cache + optional output stream)
-  |                           |-- L2 distilled knowledge (profiles/facts/events/summaries)
-  |                           `-- L3 JSONL archive
-  |-- POST /v1/mems/query --> L0 + L1 + L2 hybrid recall
-  `-- GET /v1/mems/status | /v1/mems/health --> health and pipeline metrics
-```
+## Run locally
 
-## Quick Start
+Requirements: Python 3.12+, uv, and Docker Compose. Node.js is needed only for the optional console or documentation site.
 
 ```bash
 uv sync
 cp .env.example .env
+# Review local storage and model settings in .env.
 docker compose up -d
-python scripts/init_db.py
+uv run python scripts/init_db.py
 uv run python -m mems.main
+```
+
+In another terminal:
+
+```bash
 curl http://localhost:8210/v1/mems/health
+curl http://localhost:8210/v1/mems/status
 ```
 
-Application startup initializes the schema but never clears existing data. To
-rebuild a local development environment, stop the app and explicitly run:
+Open `http://localhost:8210/docs`. Health checks process liveness; status reports storage health and pipeline metrics.
+
+The default embedding provider uses sentence-transformers and may download a model on first use. For OpenAI-compatible embeddings, configure the independent `OPENAI_EMBEDDING_*` settings. Distillation is disabled when `LLM_PROVIDER` is empty; enable it with `LLM_PROVIDER=openai` and `OPENAI_LLM_*` settings. Recall and writes also work without L2 distillation.
+
+The default setup targets local, single-node experiments. Outbox workers can run separately with `uv run python -m mems.worker`; multi-replica deployment and production operations still need validation.
+
+## Remember and recall
 
 ```bash
-uv run python scripts/reset_dev_state.py --yes
-```
-
-This destructive command drops the configured database tables, clears the
-configured Redis database, removes L3 files and all Qdrant collections, then
-recreates the schema. It is for development only.
-
-## Operations Console
-
-The global, read-only Ant Design console includes overview, Agent profiles, pipeline,
-archives, and service health. Build it before starting or restarting the API:
-
-```bash
-cd console
-npm ci
-npm run build
-cd ..
-uv run python -m mems.main
-```
-
-Open http://127.0.0.1:8210/console/. For frontend development, run
-`npm run dev` in `console/` and open http://127.0.0.1:8219/console/; Vite proxies
-API requests to port 8210. Real data is the default.
-
-Leave `CONSOLE_TENANT_ID` unset to observe all tenants, including SQL NULL-tenant
-records; set it to restrict the console to one tenant. Configure `CONSOLE_ACCESS_TOKEN`
-for shared Bearer authentication; production refuses console access without it.
-V1 has no write actions or manual distillation, and profile details show L2
-summaries and source IDs. See [Console setup](console/README.md) and the
-[Console API guide](docs/src/api/console.md) for access and observation limits.
-
-## 5-Minute Demo
-
-With the API running (see Quick Start), try the memory loop end to end:
-
-```bash
-uv run python scripts/demo.py
-```
-
-The demo writes a memory, recalls it, shows the pipeline status, and triggers a
-re-distillation (a no-op until records are archived).
-
-## Current Status
-
-Mems is at **v0.1 (early stage)**. The core pipeline — write, recall, distill,
-archive, and re-distill — works and is covered by unit tests, but the project is
-**single-node oriented**:
-
-- default storage is PostgreSQL
-- the archive scheduler is in-process; the outbox worker runs in-process by
-  default but can be split out with `python -m mems.worker`; multi-replica
-  deployments are not fully supported yet
-- benchmark numbers come from our self-designed scenarios, not public benchmarks
-
-Feedback, issues, and contributions are welcome.
-
-Docs site local dev:
-
-```bash
-cd docs
-npm install
-npm run dev
-```
-
-## Write And Memory Query Example
-
-```bash
-curl -X POST http://localhost:8210/v1/mems/write \
+curl -X POST http://localhost:8210/v1/memories \
   -H "Content-Type: application/json" \
   -d '{
     "tenant_id": "acme",
     "user_id": "user-42",
     "agent_id": "demo-agent",
     "session_id": "demo-session",
-    "messages": [
-      {"role": "user", "content": "Remember that I like Rust"},
-      {"role": "assistant", "content": "Got it."}
-    ]
+    "content": "I like Rust and prefer concise answers."
   }'
-```
 
-```bash
-curl -X POST http://localhost:8210/v1/mems/query \
+curl -X POST http://localhost:8210/v1/memories/search \
   -H "Content-Type: application/json" \
   -d '{
     "tenant_id": "acme",
@@ -142,88 +74,53 @@ curl -X POST http://localhost:8210/v1/mems/query \
   }'
 ```
 
-## L0 Memory Output Pipeline
+Remember returns HTTP 201 with a resource Location. Recall returns ranked candidates; the caller decides which ones to use. Both requests must use the same identity and namespace. With no namespace, only that identity's default partition is selected.
 
-Mems can publish every L0 memory write as an event to a Redis Stream, so you can
-consume memories with your own code (mirroring, dashboards, downstream
-workflows). The pipeline is **disabled by default**:
+For an end-to-end script, run `uv run python scripts/demo.py`. It writes sample data; manual re-distillation requires an enabled LLM and archived sources.
 
-```bash
-L0_PIPELINE_ENABLED=true        # default: false
-L0_PIPELINE_STREAM=mems:l0:events
-L0_PIPELINE_MAXLEN=10000
-```
+## Other capabilities
 
-Consume with any Redis client:
+| Need | Entry point |
+| --- | --- |
+| Read one original memory, including archived records | `GET /v1/memories/{id}` |
+| Browse stored profiles and source summaries without an LLM call | [GET /v1/knowledge](docs/src/api/knowledge-read.md) |
+| Re-extract archived sources using the current model | [POST /v1/redistillation-runs](docs/src/api/redistill.md) |
+| Consume best-effort L0 write events | [Optional Redis Stream output](docs/src/integration/l0-pipeline.md) |
+| Inspect system health and pipeline progress | [Read-only console](console/README.md) |
 
-```bash
-redis-cli XREAD COUNT 10 STREAMS mems:l0:events 0
-```
+Changing the model does not schedule re-distillation. Trigger it manually; deduplication uses content, model, pipeline, and context fingerprints. Re-distillation updates L2 knowledge and is separate from database schema changes.
 
-Each event carries `event_type` (`write`/`append`), the identity fields, the
-`content` snapshot, and a JSON-encoded `messages` buffer. Publication is
-best-effort: a stream failure never blocks `POST /v1/mems/write`. See
-[L0 Output Pipeline](docs/src/integration/l0-pipeline.md) for the full format
-and consumer-group examples.
+To build the optional console, run `npm ci` and `npm run build` in `console/`, then restart the API and open [the console](http://localhost:8210/console/). See its guide for tenant scope and access tokens.
 
-## L3 → L2 Re-Distillation: Memory That Evolves With The Model
+## Development database lifecycle
 
-Mems' highlight: the **archive is not a dead end**. When the underlying LLM gets
-stronger, you can re-distill archived memories so long-term knowledge upgrades
-to what the current model can extract:
+Initialize once with `uv run python scripts/init_db.py`. Repeating it checks the current schema and preserves compatible data. The `--check` option is read-only. API and worker startup only validate the schema.
+
+After an incompatible schema change, stop the API and every worker, preview the reset targets, then clear the local development state:
 
 ```bash
-curl -X POST http://localhost:8210/v1/mems/redistill \
-  -H "Content-Type: application/json" \
-  -d '{
-    "tenant_id": "acme",
-    "user_id": "user-42",
-    "agent_id": "demo-agent"
-  }'
+uv run python scripts/reset_dev_state.py
+uv run python scripts/reset_dev_state.py --yes
 ```
 
-`tenant_id`, `user_id`, and `agent_id` are required. An optional `namespace`
-selects an exact partition; omitting it selects that identity's default
-partition, not all child paths. An empty JSON object (`{}`) returns HTTP 422.
+Reset deletes all `mems_`-prefixed SQL tables, including obsolete tables, then creates the current empty schema. It also clears Redis `mems:*` keys and the configured event stream, Qdrant `agent_*` collections, and the configured L3 directory contents. Other tables, keys, and collections are preserved. It accepts only development/test environments and stops at the first failure; deletions across stores cannot be rolled back together.
 
-Canonical identity + namespace keys are limited to 512 UTF-8 bytes (HTTP 422 above the limit). Re-distillation requires LLM_PROVIDER=openai; failed sources consume the batch budget and return success=false with attempted and failed counts.
+Details: [database initialization and reset](docs/src/development/database.md).
 
-Archived JSONL keeps the full raw memory, so re-distillation reads from L3,
-re-runs extraction + reconciliation with the current `OPENAI_MODEL`, and upgrades
-L2 non-destructively through the version chain (`supersedes` + conflict log).
-Records are deduplicated by content fingerprint + model, so a model upgrade
-automatically queues old data for re-distillation. See
-[What Is Mems](docs/src/introduction/what-is-mems.md) for the closed-loop story.
+## Development and documentation
 
-## Core KPIs & Benchmark
+```bash
+uv run pytest
+uv run ruff check src/ tests/ scripts/
+uv run mypy src/
+npm --prefix docs ci
+npm --prefix docs run build
+```
 
-Mems measures its own quality with **retrieval-layer KPIs** — memories must be
-found accurately, quickly, and safely. RAGAS end-to-end scores are reference
-only: they depend on the external answer model and are not used to grade Mems
-itself.
+SQL tests require a dedicated PostgreSQL database ending in `_test`. Redis, Qdrant, embedding, and LLM use fakes. These tests verify behavior, isolation, and transactions; they do not establish real-model extraction quality or production performance. No reproducible public benchmark is currently published.
 
-### Core KPIs (Mems itself, 2026-08-06)
-
-| KPI | Value | Meaning |
-| :--- | :--- | :--- |
-| L1 recall@k | 1.0000 (43/43) | expected episodic evidence is always recalled |
-| L2 recall@k | 1.0000 (43/43) | distilled knowledge is always recalled |
-| MRR (L1/L2) | ≈0.72 | evidence ranks ~1.4 on average |
-| Query latency | 20–50 ms | online recall stays millisecond-level |
-| Hygiene gates | all pass | L0 hit / archive exclusion / identity isolation |
-
-### End-to-End Reference (RAGAS, 2026-08-06)
-
-| Metric | Score |
-| :--- | :--- |
-| **Context Recall** | **1.0000** |
-| **Faithfulness** | **0.7188 ± 0.3184** |
-| **Answer Relevance** | **0.6495 ± 0.1851** |
-
-43/43 cases passed. Faithfulness / answer relevance vary with the external
-answer model and judge model; they are tracked as regression references, not
-core KPIs.
+Start with [Quick Start](docs/src/quick-start.md), then [Integration](docs/src/integration/overview.md) and the API guides. Internal design and draft protocol ideas live under the documentation site's design section.
 
 ## License
 
-Licensed under the Apache License, Version 2.0. See `LICENSE` for details.
+[Apache License 2.0](LICENSE).

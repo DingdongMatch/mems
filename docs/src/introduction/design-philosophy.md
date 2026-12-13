@@ -2,7 +2,7 @@
 
 ## Layered Memory
 
-Hot cache, raw events, stable knowledge, and cold archives are different kinds of data and should not share one recall surface. Mems models them as explicit L0–L3 layers, each with its own storage and processing strategy.
+Hot cache, raw events, stable knowledge, and cold archives are different kinds of data and need distinct retention and processing rules. Mems models them as explicit L0–L3 layers, each with its own storage and processing strategy.
 
 ## Decentralized Schema
 
@@ -18,8 +18,8 @@ Long-horizon history should not be locked into a vector store or proprietary for
 
 ## Model-Evolving Memory
 
-Long-term memory should improve as models improve. L3 JSONL is kept as a durable, model-agnostic feedstock; manual re-distillation sends archived records back through the current distillation pipeline, and the L2 version chain upgrades old knowledge non-destructively. The archive is not a tombstone but a source that can be reborn under a newer, stronger model.
+Long-term memory should improve as models improve. L3 JSONL is kept as a durable, model-agnostic feedstock; manual re-distillation sends archived records back through the current distillation pipeline, and the L2 version chain records revised knowledge while retaining prior versions. Re-distillation is explicit and retains the original archive as its source.
 
 ## Time-Forward
 
-Mems is time-forward: what has happened only moves forward — it is never rewritten, degraded, or retracted. Past memories are not down-weighted or edited based on usage feedback. If later evidence contradicts them, write a new memory at a later point in time and let the L2 version chain (`supersedes` + conflict log) evolve forward — the original record always remains.
+Mems is time-forward: what has happened only moves forward — it is never rewritten, degraded, or retracted. Past memories are not down-weighted or edited based on usage feedback. If later evidence contradicts them, write a new memory at a later point in time and let the L2 version chain (`supersedes` + conflict log) evolve forward — the original source remains available under its retention policy. Development resets explicitly delete that data.

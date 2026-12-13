@@ -1,13 +1,14 @@
-"""Database engine, schema initialization, and session factories."""
+"""Database engine, read-only startup checks, and session factories."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 from typing import Any, Generator
 
-from sqlmodel import Session, SQLModel, create_engine
+from sqlmodel import Session, create_engine
 
 from mems.config import settings
+from mems.infrastructure.persistence.schema import validate_database
 
 
 engine = create_engine(
@@ -18,11 +19,9 @@ engine = create_engine(
 )
 
 
-def init_db() -> None:
-    """Create database tables for all registered SQLModel models."""
-    import mems.infrastructure.persistence.models  # noqa: F401
-
-    SQLModel.metadata.create_all(engine)
+def validate_db() -> None:
+    """Fail startup on missing/incompatible schema; never initialize it here."""
+    validate_database(engine)
 
 
 def get_session() -> Generator[Session, None, None]:

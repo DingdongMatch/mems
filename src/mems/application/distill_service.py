@@ -10,9 +10,9 @@ from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
+from pydantic import SecretStr
 
 from mems.application.commands import DistillResponse
-from mems.config import settings
 from mems.domain.identity import MemoryIdentity, MemoryNamespace
 from mems.domain.knowledge import DistillExtractionResult, DistillSource, Summary
 from mems.domain.outbox import (
@@ -29,11 +29,13 @@ from mems.domain.ports import (
     UnitOfWork,
 )
 from mems.domain.services.distillation import MIN_DISTILL_IMPORTANCE, filter_record
-from mems.domain.services.prompts import (
-    EXTRACTION_SYSTEM_PROMPT,
-    EXTRACTION_USER_PROMPT,
+from mems.domain.services.prompts import EXTRACTION_SYSTEM_PROMPT
+from mems.domain.services.extraction import (
+    CONTEXT_LIMIT, ExtractionV2, context_fingerprint, input_text, pipeline_fingerprint,
+    select_context, validate_extraction,
 )
 from mems.domain.services.reconciliation import ReconciliationService
+from mems.domain.services.knowledge_vectors import L2VectorRecord, l2_record_key
 
 
 logger = logging.getLogger(__name__)
@@ -50,6 +52,7 @@ class DistillApplicationService:
         llm: LLMPort,
         clock: Clock,
         uow: UnitOfWork,
+        enabled: bool | None = None,
     ) -> None:
         self._episodic = episodic
         self._knowledge = knowledge
@@ -57,9 +60,18 @@ class DistillApplicationService:
         self._llm = llm
         self._clock = clock
         self._uow = uow
+        self._enabled = enabled
 
     def _has_llm_client(self) -> bool:
-        return settings.LLM_PROVIDER == "openai" and bool(settings.OPENAI_API_KEY)
+        if self._enabled is not None:
+            return self._enabled
+        from mems.config import settings
+
+        api_key = settings.OPENAI_LLM_API_KEY
+        api_key_text = (
+            api_key.get_secret_value() if isinstance(api_key, SecretStr) else api_key
+        )
+        return settings.LLM_PROVIDER == "openai" and bool(api_key_text)
 
     @staticmethod
     def _append_source(existing_ids: list[int], source_id: int) -> list[int]:
@@ -83,56 +95,85 @@ class DistillApplicationService:
 
         payload = json.loads(response)
         if not isinstance(payload, dict) or not (
-            payload.keys() & DistillExtractionResult.model_fields.keys()
+            payload.keys() & ExtractionV2.model_fields.keys()
         ):
             raise ValueError("LLM response contains no extraction fields")
-        DistillExtractionResult.model_validate(payload)
         return payload
 
-    async def _request_llm_json(self, messages: list[Dict[str, str]]) -> Dict[str, Any]:
-        last_exc: Exception | None = None
-        for json_mode in (True, False):
-            try:
-                response = await self._llm.chat(
-                    messages=messages, temperature=0.1, json_mode=json_mode
-                )
-                return self._extract_json_payload(response)
-            except Exception as exc:
-                last_exc = exc
-                logger.warning(
-                    "LLM JSON attempt failed",
-                    exc_info=True,
-                    extra={
-                        "event": "distill.llm_json_attempt.failed",
-                        "operation": "distill_llm_call",
-                        "result": "retrying",
-                        "error_type": type(exc).__name__,
-                    },
-                )
-        raise RuntimeError(f"LLM JSON extraction failed: {last_exc}") from last_exc
+    def prepare_context(self, source: DistillSource, previous: list[DistillSource] | None = None) -> list[DistillSource]:
+        if previous is None:
+            previous = [] if source.l3_path else self._episodic.previous_sources(source, CONTEXT_LIMIT)
+        return select_context(source, previous)
+
+    @property
+    def pipeline_version(self) -> str:
+        return pipeline_fingerprint()
 
     async def _extract_candidates(
-        self,
-        agent_id: str,
-        source: DistillSource,
+        self, agent_id: str, source: DistillSource, previous: list[DistillSource] | None = None,
     ) -> DistillExtractionResult:
         del agent_id
-        payload = await self._request_llm_json(
-            messages=[
-                {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
-                {
-                    "role": "user",
-                    "content": EXTRACTION_USER_PROMPT.replace("__CONTENT__", source.content),
+        previous = previous or []
+        messages = [
+            {"role": "system", "content": EXTRACTION_SYSTEM_PROMPT},
+            {"role": "user", "content": input_text(source, previous)},
+        ]
+        for attempt in range(2):
+            try:
+                response = await self._llm.chat(messages=messages, temperature=0.1, json_mode=attempt == 0)
+                payload = self._extract_json_payload(response)
+                result = ExtractionV2.model_validate(payload)
+                return validate_extraction(result, source, previous)
+            except Exception as exc:
+                logger.warning("Distillation extraction rejected", extra={
+                    "event": "distill.extraction.rejected", "attempt": attempt + 1,
+                    "error_type": type(exc).__name__, "result": "retrying" if attempt == 0 else "failed",
+                })
+                if attempt == 0:
+                    messages = [*messages, {"role": "user", "content":
+                        "The previous attempt failed VALIDATION_ERROR. Return a fresh object conforming to the schema and source evidence rules."}]
+        raise RuntimeError("Distillation extraction failed validation after two attempts")
+
+    def _audit(self, source: DistillSource, kind: str, record: Any,
+               refs: list[dict[str, Any]], context_hash: str) -> None:
+        if record is not None and refs:
+            self._knowledge.save_evidence(source.identity, kind, record.id, refs,
+                                          self.pipeline_version, context_hash)
+
+    def _enqueue_l2_vector_sync(self, source: DistillSource, kind: str, record: L2VectorRecord | None) -> None:
+        """Schedule a stable vector replica for one active L2 record."""
+        if record is None or record.id is None or kind not in {"profile", "fact", "event"}:
+            return
+        record_key = l2_record_key(kind, record.id)
+        self._outbox.add(
+            OutboxEvent(
+                event_type=OutboxEventType.VECTOR_SYNC,
+                aggregate_id=outbox_aggregate_key(
+                    OutboxEventType.VECTOR_SYNC,
+                    tenant_id=source.tenant_id, user_id=source.user_id,
+                    agent_id=source.agent_id, namespace=source.identity.namespace_key,
+                    resource=f"l2:{record_key}",
+                ),
+                tenant_id=source.tenant_id, user_id=source.user_id,
+                agent_id=source.agent_id, namespace=source.identity.namespace_key,
+                payload={
+                    "kind": kind,
+                    "record_id": record.id,
+                    "agent_id": source.agent_id,
+                    "tenant_id": source.tenant_id,
+                    "user_id": source.user_id,
+                    "namespace": source.identity.namespace_key,
                 },
-            ],
+            )
         )
-        return DistillExtractionResult.model_validate(payload)
 
     def _commit_summary(
         self,
         source: DistillSource,
         summary: str,
         source_id: int,
+        refs: list[dict[str, Any]],
+        context_hash: str,
     ) -> int:
         if not summary.strip():
             return 0
@@ -140,8 +181,9 @@ class DistillApplicationService:
         existing = self._knowledge.list_summaries(source.identity)
         if existing and existing[-1].content == summary:
             existing[-1].last_verified_at = self._clock.now()
-            existing[-1].source_l1_ids = self._append_source(existing[-1].source_l1_ids, source_id)
+            existing[-1].source_l1_ids = list(dict.fromkeys([*existing[-1].source_l1_ids, source_id, *(r["source_id"] for r in refs)]))
             self._knowledge.save_summary(existing[-1])
+            self._audit(source, "summaries", existing[-1], refs, context_hash)
             return 0
 
         vector_id = str(uuid4())
@@ -154,9 +196,10 @@ class DistillApplicationService:
             content=summary,
             vector_id=vector_id,
             vector_status="pending",
-            source_l1_ids=[source_id],
+            source_l1_ids=list(dict.fromkeys([source_id, *(r["source_id"] for r in refs)])),
         )
         self._knowledge.save_summary(summary_record)
+        self._audit(source, "summaries", summary_record, refs, context_hash)
         self._outbox.add(
             OutboxEvent(
                 event_type=OutboxEventType.VECTOR_SYNC,
@@ -199,6 +242,7 @@ class DistillApplicationService:
         source: DistillSource,
         extracted: DistillExtractionResult,
         finalize: Optional[Callable[[], None]],
+        context_hash: str = "",
     ) -> tuple[int, int]:
         reconciler = ReconciliationService(self._knowledge, self._clock)
         for attempt in range(3):
@@ -210,6 +254,8 @@ class DistillApplicationService:
                         c, u = reconciler.reconcile_profile(
                             source.identity, update, source.source_id, source.created_at
                         )
+                        self._audit(source, "profiles", reconciler.last_record, update.evidence_refs, context_hash)
+                        self._enqueue_l2_vector_sync(source, "profile", reconciler.last_record)
                         created += c
                         updated += u
 
@@ -217,6 +263,8 @@ class DistillApplicationService:
                         c, u = reconciler.reconcile_fact(
                             source.identity, fact, source.source_id, source.created_at
                         )
+                        self._audit(source, "facts", reconciler.last_record, fact.evidence_refs, context_hash)
+                        self._enqueue_l2_vector_sync(source, "fact", reconciler.last_record)
                         created += c
                         updated += u
 
@@ -224,9 +272,12 @@ class DistillApplicationService:
                         created += reconciler.commit_event(
                             source.identity, event, source.source_id
                         )
+                        self._audit(source, "events", reconciler.last_record, event.evidence_refs, context_hash)
+                        self._enqueue_l2_vector_sync(source, "event", reconciler.last_record)
 
                     created += self._commit_summary(
-                        source, extracted.long_term_summary, source.source_id
+                        source, extracted.long_term_summary, source.source_id,
+                        [ref for claim in extracted.summary_claims for ref in claim["evidence_refs"]], context_hash
                     )
                     if finalize is not None:
                         finalize()
@@ -248,6 +299,7 @@ class DistillApplicationService:
         self,
         source: DistillSource,
         finalize: Optional[Callable[[], None]] = None,
+        previous: list[DistillSource] | None = None,
     ) -> tuple[int, int]:
         """Extract first, then atomically reconcile L2 and finalize the source."""
         if not self._has_llm_client():
@@ -258,8 +310,9 @@ class DistillApplicationService:
                     finalize()
             return 0, 0
 
-        extracted = await self._extract_candidates(source.agent_id, source)
-        return self._reconcile_extracted(source, extracted, finalize)
+        previous = self.prepare_context(source, previous)
+        extracted = await self._extract_candidates(source.agent_id, source, previous)
+        return self._reconcile_extracted(source, extracted, finalize, context_fingerprint(previous))
 
     async def distill(
         self,
@@ -333,7 +386,6 @@ class DistillApplicationService:
             except Exception as exc:
                 logger.error(
                     "Memory distillation failed",
-                    exc_info=True,
                     extra={
                         "event": "distill.source.failed",
                         "source_l1_id": memory.id,

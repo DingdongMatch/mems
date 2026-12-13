@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
+import hashlib
 import json
 from typing import Any, cast
 
-from sqlalchemy import text
+from sqlalchemy import text, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlmodel import select
 
 from mems.domain.identity import MemoryIdentity
-from mems.domain.knowledge import ConflictLog, Event, Fact, Profile, Summary
+from mems.domain.knowledge import (
+    ConflictLog, Event, Fact, Profile, ProfileReadPosition, Summary, SummaryReadPosition,
+)
 from mems.infrastructure.persistence import models
 from mems.infrastructure.persistence.mappers import (
     conflict_to_orm,
@@ -26,11 +30,49 @@ from mems.infrastructure.persistence.mappers import (
 )
 from mems.infrastructure.persistence.repositories.base import SqlRepository
 
+from mems.infrastructure.persistence.lexical import sync_projection
+
 orm = cast(Any, models)
 
 
 class SqlKnowledgeRepository(SqlRepository):
     """SQLModel-backed L2 knowledge repository."""
+
+    def read_profiles(
+        self, identity: MemoryIdentity, limit: int, after: ProfileReadPosition | None
+    ) -> list[Profile]:
+        model = orm.MemsL2Profile
+        query = select(model).where(
+            model.tenant_id.is_not_distinct_from(identity.tenant_id),
+            model.user_id.is_not_distinct_from(identity.user_id),
+            model.agent_id == identity.agent_id,
+            model.namespace == identity.namespace_key,
+            model.status == "active",
+        )
+        if after is not None:
+            query = query.where(
+                tuple_(model.category, model.key, model.id) >
+                (after.category, after.key, after.id)
+            )
+        query = query.order_by(model.category.asc(), model.key.asc(), model.id.asc()).limit(limit)
+        return [profile_from_orm(row) for row in self._session.exec(query).all()]
+
+    def read_summaries(
+        self, identity: MemoryIdentity, limit: int, before: SummaryReadPosition | None
+    ) -> list[Summary]:
+        model = orm.MemsL2Summary
+        query = select(model).where(
+            model.tenant_id.is_not_distinct_from(identity.tenant_id),
+            model.user_id.is_not_distinct_from(identity.user_id),
+            model.agent_id == identity.agent_id,
+            model.namespace == identity.namespace_key,
+        )
+        if before is not None:
+            query = query.where(
+                tuple_(model.created_at, model.id) < (before.created_at, before.id)
+            )
+        query = query.order_by(model.created_at.desc(), model.id.desc()).limit(limit)
+        return [summary_from_orm(row) for row in self._session.exec(query).all()]
 
     def source_created_at(
         self, identity: MemoryIdentity, source_ids: list[int]
@@ -52,12 +94,12 @@ class SqlKnowledgeRepository(SqlRepository):
         return max(row[1] for row in rows)
 
     def list_active_profiles(self, identity: MemoryIdentity) -> list[Profile]:
-        query = select(orm.MemsL2ProfileItem).where(
-            orm.MemsL2ProfileItem.tenant_id == identity.tenant_id,
-            orm.MemsL2ProfileItem.user_id == identity.user_id,
-            orm.MemsL2ProfileItem.agent_id == identity.agent_id,
-            orm.MemsL2ProfileItem.namespace == identity.namespace_key,
-            orm.MemsL2ProfileItem.status == "active",
+        query = select(orm.MemsL2Profile).where(
+            orm.MemsL2Profile.tenant_id == identity.tenant_id,
+            orm.MemsL2Profile.user_id == identity.user_id,
+            orm.MemsL2Profile.agent_id == identity.agent_id,
+            orm.MemsL2Profile.namespace == identity.namespace_key,
+            orm.MemsL2Profile.status == "active",
         )
         rows = self._session.exec(query).all()
         return [profile_from_orm(row) for row in rows]
@@ -91,13 +133,13 @@ class SqlKnowledgeRepository(SqlRepository):
         return [summary_from_orm(row) for row in rows]
 
     def list_profiles_for_query(self, identity: MemoryIdentity, limit: int) -> list[Profile]:
-        query = select(orm.MemsL2ProfileItem).where(
-            orm.MemsL2ProfileItem.agent_id == identity.agent_id,
-            orm.MemsL2ProfileItem.status == "active",
+        query = select(orm.MemsL2Profile).where(
+            orm.MemsL2Profile.agent_id == identity.agent_id,
+            orm.MemsL2Profile.status == "active",
         )
-        query = self._apply_identity_filter(query, orm.MemsL2ProfileItem, identity)
+        query = self._apply_identity_filter(query, orm.MemsL2Profile, identity)
         query = query.order_by(
-            orm.MemsL2ProfileItem.last_verified_at.desc()  # type: ignore[attr-defined]
+            orm.MemsL2Profile.last_verified_at.desc()  # type: ignore[attr-defined]
         ).limit(limit)
         rows = self._session.exec(query).all()
         return [profile_from_orm(row) for row in rows]
@@ -132,19 +174,49 @@ class SqlKnowledgeRepository(SqlRepository):
         rows = self._session.exec(query).all()
         return [summary_from_orm(row) for row in rows]
 
+    def get_vector_record(
+        self, identity: MemoryIdentity, record_type: str, record_id: int, *, for_update: bool = False
+    ) -> Profile | Fact | Event | Summary | None:
+        models_by_type: dict[
+            str, tuple[Any, Callable[[Any], Profile | Fact | Event | Summary]]
+        ] = {
+            "profile": (orm.MemsL2Profile, profile_from_orm),
+            "fact": (orm.MemsL2Fact, fact_from_orm),
+            "event": (orm.MemsL2Event, event_from_orm),
+            "summary": (orm.MemsL2Summary, summary_from_orm),
+        }
+        model_and_mapper = models_by_type.get(record_type)
+        if model_and_mapper is None:
+            return None
+        model, mapper = model_and_mapper
+        stmt = select(model).where(
+            model.id == record_id,
+            model.tenant_id.is_not_distinct_from(identity.tenant_id),
+            model.user_id.is_not_distinct_from(identity.user_id),
+            model.agent_id == identity.agent_id,
+            model.namespace == identity.namespace_key,
+        )
+        if record_type in {"profile", "fact"}:
+            stmt = stmt.where(model.status == "active")
+        if for_update:
+            stmt = stmt.with_for_update()
+        row = self._session.exec(stmt.execution_options(populate_existing=True)).first()
+        return mapper(row) if row is not None else None
+
     def get_active_profile(
-        self, identity: MemoryIdentity, category: str, key: str
+        self, identity: MemoryIdentity, category: str, key: str, subject_key: str | None = None
     ) -> Profile | None:
         row = self._session.exec(
-            select(orm.MemsL2ProfileItem).where(
-                orm.MemsL2ProfileItem.tenant_id == identity.tenant_id,
-                orm.MemsL2ProfileItem.user_id == identity.user_id,
-                orm.MemsL2ProfileItem.agent_id == identity.agent_id,
-                orm.MemsL2ProfileItem.namespace == identity.namespace_key,
-                orm.MemsL2ProfileItem.category == category,
-                orm.MemsL2ProfileItem.key == key,
-                orm.MemsL2ProfileItem.status == "active",
-            )
+            select(orm.MemsL2Profile).where(
+                orm.MemsL2Profile.tenant_id == identity.tenant_id,
+                orm.MemsL2Profile.user_id == identity.user_id,
+                orm.MemsL2Profile.agent_id == identity.agent_id,
+                orm.MemsL2Profile.namespace == identity.namespace_key,
+                orm.MemsL2Profile.subject_key.is_not_distinct_from(subject_key),
+                orm.MemsL2Profile.category == category,
+                orm.MemsL2Profile.key == key,
+                orm.MemsL2Profile.status == "active",
+            ).with_for_update()
         ).first()
         return profile_from_orm(row) if row else None
 
@@ -153,7 +225,7 @@ class SqlKnowledgeRepository(SqlRepository):
         identity: MemoryIdentity,
         subject: str,
         predicate: str,
-        object: str,
+        object: str, subject_key: str | None = None,
     ) -> Fact | None:
         row = self._session.exec(
             select(orm.MemsL2Fact).where(
@@ -161,16 +233,16 @@ class SqlKnowledgeRepository(SqlRepository):
                 orm.MemsL2Fact.user_id == identity.user_id,
                 orm.MemsL2Fact.agent_id == identity.agent_id,
                 orm.MemsL2Fact.namespace == identity.namespace_key,
-                orm.MemsL2Fact.subject == subject,
+                (orm.MemsL2Fact.subject_key == subject_key) if subject_key is not None else (orm.MemsL2Fact.subject == subject) & orm.MemsL2Fact.subject_key.is_(None),
                 orm.MemsL2Fact.predicate == predicate,
                 orm.MemsL2Fact.object == object,
                 orm.MemsL2Fact.status == "active",
-            )
+            ).with_for_update()
         ).first()
         return fact_from_orm(row) if row else None
 
     def get_conflicting_facts(
-        self, identity: MemoryIdentity, subject: str, predicate: str
+        self, identity: MemoryIdentity, subject: str, predicate: str, subject_key: str | None = None
     ) -> list[Fact]:
         rows = self._session.exec(
             select(orm.MemsL2Fact).where(
@@ -178,7 +250,7 @@ class SqlKnowledgeRepository(SqlRepository):
                 orm.MemsL2Fact.user_id == identity.user_id,
                 orm.MemsL2Fact.agent_id == identity.agent_id,
                 orm.MemsL2Fact.namespace == identity.namespace_key,
-                orm.MemsL2Fact.subject == subject,
+                (orm.MemsL2Fact.subject_key == subject_key) if subject_key is not None else (orm.MemsL2Fact.subject == subject) & orm.MemsL2Fact.subject_key.is_(None),
                 orm.MemsL2Fact.predicate == predicate,
                 orm.MemsL2Fact.status == "active",
             )
@@ -208,18 +280,19 @@ class SqlKnowledgeRepository(SqlRepository):
 
     def save_profile(self, profile: Profile) -> Profile:
         if profile.id is None:
-            row = orm.MemsL2ProfileItem()
+            row = orm.MemsL2Profile()
             profile_to_orm(profile, row)
             self._session.add(row)
             self._session.flush()
             profile.id = row.id
         else:
-            existing = self._session.get(orm.MemsL2ProfileItem, profile.id)
+            existing = self._session.get(orm.MemsL2Profile, profile.id)
             if existing is None:
                 raise ValueError(f"Profile {profile.id} not found")
             profile_to_orm(profile, existing)
             self._session.add(existing)
             self._session.flush()
+        sync_projection(self._session, "profiles", self._session.get(orm.MemsL2Profile, profile.id))
         return profile
 
     def save_fact(self, fact: Fact) -> Fact:
@@ -236,6 +309,7 @@ class SqlKnowledgeRepository(SqlRepository):
             fact_to_orm(fact, existing)
             self._session.add(existing)
             self._session.flush()
+        sync_projection(self._session, "facts", self._session.get(orm.MemsL2Fact, fact.id))
         return fact
 
     def add_event(self, event: Event) -> Event:
@@ -267,6 +341,7 @@ class SqlKnowledgeRepository(SqlRepository):
             self._session.flush()
         event.id = canonical.id
         event.source_l1_ids = merged_sources
+        sync_projection(self._session, "events", canonical)
         return event
 
     def add_conflict(self, conflict: ConflictLog) -> ConflictLog:
@@ -291,11 +366,12 @@ class SqlKnowledgeRepository(SqlRepository):
             summary_to_orm(summary, existing)
             self._session.add(existing)
             self._session.flush()
+        sync_projection(self._session, "summaries", self._session.get(orm.MemsL2Summary, summary.id))
         return summary
 
     def count_active_profiles(self) -> int:
         return self._count(
-            select(orm.MemsL2ProfileItem).where(orm.MemsL2ProfileItem.status == "active")
+            select(orm.MemsL2Profile).where(orm.MemsL2Profile.status == "active")
         )
 
     def count_active_facts(self) -> int:
@@ -309,9 +385,9 @@ class SqlKnowledgeRepository(SqlRepository):
 
     def count_stale_profiles(self, cutoff: datetime) -> int:
         return self._count(
-            select(orm.MemsL2ProfileItem).where(
-                orm.MemsL2ProfileItem.status == "active",
-                orm.MemsL2ProfileItem.last_verified_at < cutoff,
+            select(orm.MemsL2Profile).where(
+                orm.MemsL2Profile.status == "active",
+                orm.MemsL2Profile.last_verified_at < cutoff,
             )
         )
 
@@ -339,3 +415,15 @@ class SqlKnowledgeRepository(SqlRepository):
         )
 
         return apply_identity_filter(query, model, identity)
+
+    def save_evidence(self, identity: MemoryIdentity, record_type: str, record_id: int,
+                      refs: list[dict[str, Any]], pipeline_version: str, context_fingerprint: str) -> None:
+        for ref in refs:
+            self._session.execute(pg_insert(orm.MemsL2Evidence).values(
+                tenant_id=identity.tenant_id, user_id=identity.user_id,
+                agent_id=identity.agent_id, namespace=identity.namespace_key,
+                record_type=record_type, record_id=record_id, source_id=ref["source_id"],
+                quote=ref["quote"], quote_hash=hashlib.sha256(ref["quote"].encode()).hexdigest(),
+                pipeline_version=pipeline_version, context_fingerprint=context_fingerprint,
+                l3_path=ref.get("l3_path"), l3_line=ref.get("l3_line"),
+            ).on_conflict_do_nothing())

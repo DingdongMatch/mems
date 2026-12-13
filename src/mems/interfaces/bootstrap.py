@@ -14,10 +14,11 @@ from mems.application.distill_service import DistillApplicationService
 from mems.application.vector_sync_service import VectorSyncApplicationService
 from mems.config import settings
 from mems.domain.outbox import OutboxEvent, OutboxEventType, outbox_aggregate_key
+from mems.domain.ports import LLMPort
 from mems.domain.services.distillation import MIN_DISTILL_IMPORTANCE
 from mems.infrastructure.external.clock import get_clock
 from mems.infrastructure.external.embedding import get_embedding_service
-from mems.infrastructure.external.llm_client import get_llm_port
+from mems.infrastructure.external.llm import get_llm_service
 from mems.infrastructure.external.observability import bind_log_context
 from mems.infrastructure.external.vector_service import get_vector_service
 from mems.infrastructure.persistence.database import sql_session_factory
@@ -31,22 +32,22 @@ Handler = Callable[[Any, OutboxEvent], Any]
 
 
 
-def build_distill_service(session) -> DistillApplicationService:
+def build_distill_service(session, llm: LLMPort) -> DistillApplicationService:
     """Build a distill service bound to ``session``."""
     repos = build_repositories(session)
     return DistillApplicationService(
         episodic=repos.episodic,
         knowledge=repos.knowledge,
         outbox=repos.outbox,
-        llm=get_llm_port(),
+        llm=llm,
         clock=get_clock(),
         uow=SqlUnitOfWork(session),
     )
 
 
 async def make_distill_service(session) -> DistillApplicationService:
-    """Async-friendly builder kept for existing callers and tests."""
-    return build_distill_service(session)
+    """Resolve the shared LLM provider and build a session-bound service."""
+    return build_distill_service(session, await get_llm_service())
 
 
 def make_archive_service(session) -> ArchiveApplicationService:
@@ -184,7 +185,8 @@ class OutboxWorker:
         if settings.LLM_PROVIDER != "openai":
             return
         payload = event.payload
-        result = await build_distill_service(session).distill(
+        service = await make_distill_service(session)
+        result = await service.distill(
             agent_id=payload["agent_id"],
             tenant_id=payload.get("tenant_id"),
             user_id=payload.get("user_id"),

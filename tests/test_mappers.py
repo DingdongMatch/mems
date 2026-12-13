@@ -54,7 +54,7 @@ def test_profile_and_fact_mappers_round_trip():
         value="Python",
         source_l1_ids=[1, 2],
     )
-    profile_row = orm.MemsL2ProfileItem()
+    profile_row = orm.MemsL2Profile()
     profile_to_orm(profile, profile_row)
     restored_profile = profile_from_orm(profile_row)
     assert restored_profile.source_l1_ids == [1, 2]

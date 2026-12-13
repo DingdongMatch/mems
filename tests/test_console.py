@@ -19,7 +19,7 @@ from mems.infrastructure.external.observability import RequestContextMiddleware
 from mems.infrastructure.persistence.models import (
     MemsL1Episodic,
     MemsL2Fact,
-    MemsL2ProfileItem,
+    MemsL2Profile,
     MemsL2Summary,
     MemsL3Archive,
     MemsOutbox,
@@ -65,7 +65,7 @@ def seed(engine, *, tenant="org-a", user="alice", agent="support", path=(), arch
             )
         )
         session.add(
-            MemsL2ProfileItem(
+            MemsL2Profile(
                 **identity,
                 category="preference",
                 key="language",
@@ -311,7 +311,7 @@ def test_console_observes_the_real_write_and_distill_pipeline(console_app):
     app, _, _, _ = console_app
     with TestClient(app) as client:
         write = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "tenant_id": "org-a",
                 "user_id": "alice",
@@ -320,7 +320,7 @@ def test_console_observes_the_real_write_and_distill_pipeline(console_app):
                 "importance_score": 0.9,
             },
         )
-        assert write.status_code == 200
+        assert write.status_code == 201
         source = write.json()["l1_id"]
         before = client.get("/v1/console/overview").json()
         assert before["memory_counts"]["l1_total"] == 1
@@ -440,7 +440,7 @@ def test_knowledge_pagination_profiles_and_l2_only_agents(console_app):
         for index in range(3):
             session.add(MemsL2Summary(**identity, content=f"summary {index}"))
         session.add(
-            MemsL2ProfileItem(
+            MemsL2Profile(
                 **identity,
                 category="preference",
                 key="language",

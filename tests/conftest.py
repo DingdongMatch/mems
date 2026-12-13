@@ -32,18 +32,14 @@ class FakeLLMPort:
         json_mode: bool = False,
     ) -> str:
         _ = (model, temperature, json_mode)
-        content = messages[-1]["content"]
-        if "New Candidates:" in content:
-            start = content.index("New Candidates:") + len("New Candidates:")
-            end = content.index("Existing L2 Context:", start)
-            return content[start:end].strip()
+        from mems.domain.services.extraction import decode_input
 
+        content = decode_input(messages)["primary"]["text"]
         payload = {
             "discarded": [],
             "profile_updates": [],
             "facts": [],
             "events": [],
-            "conflict_candidates": [],
             "long_term_summary": "User preferences and long term interests were updated.",
         }
         if "Python" in content:
@@ -79,7 +75,7 @@ class FakeLLMPort:
             payload["facts"].append(
                 {
                     "subject": "用户",
-                    "relation": "主要使用",
+                    "relation": "uses",
                     "object": "Rust",
                     "fact_type": "tech",
                     "confidence": 0.9,
@@ -107,7 +103,9 @@ class FakeLLMPort:
                     "evidence": "long term memory systems",
                 }
             )
-        return json.dumps(payload, ensure_ascii=False)
+        from tests.v2_fixtures import wire_fixture
+
+        return json.dumps(wire_fixture(payload, messages), ensure_ascii=False)
 
 
 class FakeWorkingMemoryStore:
@@ -304,14 +302,31 @@ class FakeVectorService:
             ],
         )
 
+    async def upsert_l2_knowledge(self, collection_name: str, record_type: str, record, vector) -> bool:
+        from mems.domain.services.knowledge_vectors import l2_record_content
+        from mems.infrastructure.external.vector_payload import l2_payload
+
+        if record.id is None:
+            return False
+        payload = l2_payload(
+            record_type=record_type, record_id=record.id,
+            tenant_id=record.tenant_id, user_id=record.user_id,
+            agent_id=record.agent_id, namespace=record.namespace,
+            content=l2_record_content(record_type, record),
+            source_l1_ids=record.source_l1_ids,
+            vector_id=(record.vector_id if record_type == "summary" else None),
+        )
+        return await self.upsert(collection_name, [{"id": payload["vector_id"], "vector": vector, "payload": payload}])
+
     async def search(
         self,
         collection_name: str,
         query_vector: list[float],
         top_k: int = 5,
         filter_agent_id: str | None = None,
-        filters: dict[str, str] | None = None,
+        filters: dict[str, str | None] | None = None,
         offset: int = 0,
+        memory_type: str | None = None,
     ) -> list[dict[str, Any]]:
         collection = self.collections.get(collection_name, {})
         results = []
@@ -320,12 +335,21 @@ class FakeVectorService:
             if filter_agent_id and payload.get("agent_id") != filter_agent_id:
                 continue
             if filters and any(
-                payload.get(key) != value for key, value in filters.items() if value
+                payload.get(key) != value for key, value in filters.items()
             ):
+                continue
+            point_type = payload.get("memory_type")
+            if memory_type == "l2" and point_type not in {"l2_profile", "l2_fact", "l2_event", "l2_summary"}:
+                continue
+            if memory_type == "l2_summary" and payload.get("memory_type") != "l2_summary":
+                continue
+            if memory_type == "l1_episodic" and point_type in {"l2_profile", "l2_fact", "l2_event", "l2_summary"}:
+                continue
+            if memory_type not in (None, "l2", "l1_episodic", "l2_summary") and point_type != memory_type:
                 continue
             score = 1.0 / (1.0 + abs(point["vector"][0] - query_vector[0]))
             results.append({"id": point["id"], "score": score, "payload": payload})
-        results.sort(key=lambda item: item["score"], reverse=True)
+        results.sort(key=lambda item: (-item["score"], str(item["id"])))
         return results[offset:offset + top_k]
 
     async def delete_points(self, collection_name: str, point_ids: list[str]) -> bool:
@@ -337,7 +361,7 @@ class FakeVectorService:
 
 @pytest.fixture
 def test_app(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(settings, "OPENAI_API_KEY", SecretStr("test-key"))
+    monkeypatch.setattr(settings, "OPENAI_LLM_API_KEY", SecretStr("test-key"))
     monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
     monkeypatch.setattr(settings, "OUTBOX_WORKER_ENABLED", False)
 
@@ -351,7 +375,8 @@ def test_app(monkeypatch: pytest.MonkeyPatch):
         )
     engine = create_engine(settings.DATABASE_URL, pool_pre_ping=True)
     SQLModel.metadata.drop_all(engine)
-    SQLModel.metadata.create_all(engine)
+    from mems.infrastructure.persistence.schema import initialize_database
+    initialize_database(engine)
 
     def override_get_session():
         with Session(engine) as session:
@@ -372,7 +397,7 @@ def test_app(monkeypatch: pytest.MonkeyPatch):
     async def get_fake_embedding():
         return embedding
 
-    def get_fake_llm():
+    async def get_fake_llm():
         return llm
 
     monkeypatch.setattr(
@@ -385,15 +410,47 @@ def test_app(monkeypatch: pytest.MonkeyPatch):
         "mems.interfaces.bootstrap.get_vector_service", get_fake_vector
     )
     monkeypatch.setattr(
-        "mems.interfaces.bootstrap.get_llm_port", get_fake_llm
+        "mems.interfaces.bootstrap.get_llm_service", get_fake_llm
     )
 
     app.dependency_overrides[get_session] = override_get_session
     app.dependency_overrides[dependencies.get_working_memory_store] = get_fake_store
     app.dependency_overrides[dependencies.get_vector_store] = get_fake_vector
     app.dependency_overrides[dependencies.get_embedding_port] = get_fake_embedding
+    app.dependency_overrides[dependencies.get_llm_port] = get_fake_llm
 
     try:
         yield app, engine, store, vector
     finally:
         app.dependency_overrides.clear()
+
+# Tests never reach a real SDK request or local inference model. Provider
+# unit tests may still replace these boundaries with explicit in-memory clients.
+
+
+@pytest.fixture(autouse=True)
+def forbid_real_models_and_network(monkeypatch):
+    import socket
+    from openai.resources.chat.completions import AsyncCompletions
+    from openai.resources.embeddings import AsyncEmbeddings
+    from mems.infrastructure.external.embedding import SentenceTransformersProvider
+
+    async def denied_sdk(*args, **kwargs):
+        raise AssertionError('Real model SDK requests are disabled in tests')
+
+    def denied_local(*args, **kwargs):
+        raise AssertionError('Local model inference is disabled in tests')
+
+    connect = socket.socket.connect
+
+    def guarded_connect(self, address):
+        # psycopg uses its own C transport; Python transports get only the same
+        # dedicated local PostgreSQL exception. No Mems HTTP endpoint is allowed.
+        if isinstance(address, tuple) and address[0] in {'127.0.0.1', '::1', 'localhost'} and address[1] == 5432:
+            return connect(self, address)
+        raise AssertionError('Network disabled except dedicated local test PostgreSQL')
+
+    monkeypatch.setattr(AsyncCompletions, 'create', denied_sdk)
+    monkeypatch.setattr(AsyncEmbeddings, 'create', denied_sdk)
+    monkeypatch.setattr(SentenceTransformersProvider, '_load_model_sync', denied_local)
+    monkeypatch.setattr(socket.socket, 'connect', guarded_connect)

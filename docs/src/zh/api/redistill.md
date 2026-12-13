@@ -1,19 +1,23 @@
-# Redistill — L3 → L2 再蒸馏
+# 归档再蒸馏
 
-## Endpoint
+## 接口
 
 | 项 | 值 |
 | --- | --- |
-| URI | `/v1/mems/redistill` |
+| URI | `/v1/redistillation-runs` |
 | 方法 | `POST` |
 | Content-Type | `application/json` |
-| 默认 Base URL | `http://localhost:8210` |
+| 默认地址 | `http://localhost:8210` |
 
-手动触发 L3 归档记录（JSONL）→ L2 的再蒸馏：用当前 `OPENAI_MODEL` 把归档原文
+手动触发 L3 归档记录（JSONL）→ L2 的再蒸馏：用当前 `OPENAI_LLM_MODEL` 把归档原文
 重新走「LLM 结构化提取 + 确定性对账 + L2 版本链升级」，实现记忆随模型进化。
 
-再蒸馏是**手动维护动作**，与在线召回无关；`/v1/mems/query` 不会因为执行过
+再蒸馏是**手动维护动作**，与在线召回无关；`/v1/memories/search` 不会因为执行过
 再蒸馏而改变召回行为，除非 L2 记录本身发生变化。
+
+运行同步执行并持久化到 SQL。可访问响应头 Location，或使用 `GET /v1/redistillation-runs/{id}` 携带相同 identity 与 namespace 查询参数读取结果，不调用模型。进程中断后仍为 running 的记录表示最后持久化状态，不会自动恢复执行。
+
+时间区间包含两端；start_date > end_date 返回 422，相等允许；不带时区的时间按 UTC 解释。
 
 ## 请求参数
 
@@ -52,7 +56,7 @@ identity 与 namespace 组合后的规范 JSON 键（包括版本标记和路径
 ```
 
 ```bash
-curl -X POST http://localhost:8210/v1/mems/redistill \
+curl -X POST http://localhost:8210/v1/redistillation-runs \
   -H "Content-Type: application/json" \
   -d '{
     "tenant_id": "acme",
@@ -64,10 +68,20 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 
 ## 响应
 
-### HTTP 200
+### HTTP 201
 
 ```json
 {
+  "id": "35b027b1-d8b8-4b28-bc15-b5f398af3b36",
+  "status": "completed",
+  "tenant_id": "tenant_demo",
+  "user_id": "user_alice",
+  "agent_id": "support_agent",
+  "namespace": [],
+  "model": "configured-model",
+  "created_at": "2026-12-07T00:00:00Z",
+  "completed_at": "2026-12-07T00:00:01Z",
+  "error_code": null,
   "success": true,
   "attempted": 37,
   "failed": 0,
@@ -75,7 +89,7 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
   "created": 12,
   "updated": 8,
   "skipped": 17,
-  "message": "Re-distilled 37 records with gpt-4o-mini (attempted 37, failed 0, created 12, updated 8, skipped 17)"
+  "message": "Re-distilled 37 records with configured-model (attempted 37, failed 0, created 12, updated 8, skipped 17)"
 }
 ```
 
@@ -83,7 +97,13 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 
 | 字段 | 类型 | 含义 |
 | --- | --- | --- |
-| `success` | boolean | 无处理失败时为 true；单条或运行失败、LLM 禁用时为 false |
+| `id` | string | 持久化运行 UUID |
+| `status` | string | running / completed / partially_failed / failed |
+| `model` | string | 本次提取模型 |
+| `tenant_id` / `user_id` / `agent_id` / `namespace` | identity | 精确运行分区 |
+| `created_at` / `completed_at` | ISO-8601 / null | 运行创建与完成时间 |
+| `error_code` | string / null | 运行级失败代码 llm_unavailable / run_failed |
+| `success` | boolean | 无处理失败时为 true；单条或运行失败时为 false；LLM 禁用返回 503，不创建运行 |
 | `attempted` | number | 本次尝试处理的有效记录数；失败也占批次额度 |
 | `failed` | number | 本次处理失败的记录数；失败不写进度，可重试 |
 | `processed` | number | 本次实际进入再蒸馏并成功的记录数（不含 skipped） |
@@ -103,9 +123,9 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 
 ### 去重与版本链
 
-- 以「内容指纹 + 模型名」去重，唯一键 `(content_hash, model)`；
-- 已用当前 `OPENAI_MODEL` 处理过的记录会跳过；更换模型后，旧记录自动重新具备
-  再蒸馏资格；
+- 以「内容指纹 + 模型名 + 流程指纹 + 上下文指纹」去重，唯一键 `(content_hash, model, pipeline_version, context_fingerprint)`；
+- 已用当前模型处理过的记录会跳过；更换模型后，下一次手动运行会因模型指纹不同而
+  重新处理旧记录，不会自动启动任务；
 - 再蒸馏进度写入 `mems_redistill_progress`，同时记录 `l3_path` / `l3_line`
   兜底证据指针；
 - 画像和单值事实按原始 created_at 对账；旧来源不会覆盖更新的值，等时来源允许模型升级修正。
@@ -119,11 +139,11 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 - JSON 语法损坏、UTF-8 非法或非对象 JSON 行会记录日志并跳过；
 - 归档文件缺失、路径不安全或不可读取时，记录日志并跳过；
 - 每条成功记录独立 commit；后续失败保留已提交的进度和计数。
-- 完成的运行返回 HTTP 200；处理失败时 success=false，并通过 attempted / failed / processed 报告结果。捕获的运行异常也保留已提交计数，返回通用失败消息；未处理的接口异常仍返回 HTTP 500。
+- 完成的运行返回 HTTP 201，包含持久化运行 ID 和 Location；单条来源失败时 status=partially_failed、success=false。运行级异常返回 HTTP 500 并保留已提交计数；LLM 禁用在创建运行前返回 HTTP 503。
 
 ### 前置条件
 
-- 需要 LLM_PROVIDER=openai 和可用的 OpenAI-compatible LLM（`OPENAI_API_KEY` 等）；
+- 需要 LLM_PROVIDER=openai 和可用的 OpenAI-compatible LLM（`OPENAI_LLM_API_KEY` 等）；
 - 需要至少一个已归档批次；没有任何归档时返回
   `processed=0` 与提示消息。
 
@@ -134,8 +154,9 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 | 缺少请求体、空 `{}` 或缺少 identity | `422` | `tenant_id`、`user_id`、`agent_id` 为必填项 |
 | 参数类型/范围非法 | `422` | 校验失败（如 `min_importance` 越界、日期格式错误） |
 | 未处理的接口异常 | `500` | 通用内部错误响应，诊断详情记录在服务端日志 |
-| 运行内处理失败 | `200`（`success=false`） | 保留已提交计数，失败记录不写进度 |
-| LLM 禁用 / key 无效 | `200`（`success=false`） | 禁用时 attempted=0；调用失败计入 failed，并占批次额度 |
+| 完成批次中有来源失败 | 201（success=false） | status=partially_failed，保留已提交计数 |
+| LLM 禁用 | 503 | 不创建运行，不调用模型 |
+| 运行级失败 | 500 | 返回失败运行 ID、Location 和已提交计数 |
 
 > 单条处理失败通过 success=false 和 failed 显式报告；损坏行计入 skipped。
 
@@ -143,6 +164,8 @@ curl -X POST http://localhost:8210/v1/mems/redistill \
 
 - 再蒸馏是手动动作，没有定时任务；模型升级后建议主动执行一次；
 - 在线召回**不会**自动触发再蒸馏，也不会自动 fallback 到 L3；
-- 需要先有归档（默认每天 3:00 自动归档，也可等待 `ARCHIVE_DAYS` 到期）；
+- 需要先有归档（默认每天 3:00 检查符合 `ARCHIVE_DAYS` 年龄条件的记录）；
 - 再蒸馏会调用 LLM，成本与耗时按记录数线性增长，建议配合 `batch_size` 与
   `min_importance` 使用。
+
+提取与证据规则见[蒸馏契约](../development/distillation.md)。

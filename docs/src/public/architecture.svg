@@ -69,7 +69,7 @@
   <!-- L2 -->
   <rect x="120" y="648" width="540" height="150" rx="10" fill="#f3eefb" stroke="#7b52c9" stroke-width="1.5"/>
   <text x="390" y="670" text-anchor="middle" font-size="15" font-weight="700" fill="#4a2f8f">L2 蒸馏知识 · SQL</text>
-  <text x="390" y="694" text-anchor="middle" font-size="12.5" fill="#4a3563">画像 mems_l2_profile_item · 事实 mems_l2_fact</text>
+  <text x="390" y="694" text-anchor="middle" font-size="12.5" fill="#4a3563">画像 mems_l2_profile · 事实 mems_l2_fact</text>
   <text x="390" y="716" text-anchor="middle" font-size="12.5" fill="#4a3563">事件 mems_l2_event · 摘要 mems_l2_summary（向量索引）</text>
   <text x="390" y="738" text-anchor="middle" font-size="12.5" fill="#4a3563">冲突日志 mems_l2_conflict_log · 版本链与证据溯源</text>
   <text x="390" y="762" text-anchor="middle" font-size="11.5" fill="#6d5a8f">蒸馏依赖 OpenAI-compatible LLM，无密钥时跳过</text>

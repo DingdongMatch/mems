@@ -20,14 +20,27 @@ from mems.domain.console import (
 )
 from mems.domain.identity import MemoryIdentity
 from mems.domain.knowledge import (
+    DistillSource,
     ConflictLog,
     Event,
     Fact,
     Profile,
+    ProfileReadPosition,
     Summary,
+    SummaryReadPosition,
 )
 from mems.domain.memory import EpisodicMemory, WorkingMemory
 from mems.domain.outbox import OutboxEvent
+from mems.domain.redistillation import RedistillationRun
+from mems.domain.services.retrieval import Document
+
+
+class RedistillationRunRepository(Protocol):
+    def add(self, run: RedistillationRun) -> None: ...
+
+    def save(self, run: RedistillationRun) -> None: ...
+
+    def get(self, run_id: str, identity: MemoryIdentity) -> RedistillationRun | None: ...
 
 
 class ConsoleReadRepository(Protocol):
@@ -140,6 +153,8 @@ class EpisodicRepository(Protocol):
 
     def add(self, memory: EpisodicMemory) -> Optional[int]: ...
 
+    def get(self, memory_id: int, identity: MemoryIdentity) -> EpisodicMemory | None: ...
+
     def save(self, memory: EpisodicMemory) -> None: ...
 
     def get_by_vector_ids(
@@ -162,6 +177,8 @@ class EpisodicRepository(Protocol):
         user_id: Optional[str] = None,
         namespace: Optional[str] = None,
     ) -> list[EpisodicMemory]: ...
+
+    def previous_sources(self, source: "DistillSource", limit: int) -> list["DistillSource"]: ...
 
     def list_expired(
         self,
@@ -200,6 +217,14 @@ class EpisodicRepository(Protocol):
 class KnowledgeRepository(Protocol):
     """Sync SQL repository for L2 knowledge entities."""
 
+    def read_profiles(
+        self, identity: MemoryIdentity, limit: int, after: ProfileReadPosition | None
+    ) -> list[Profile]: ...
+
+    def read_summaries(
+        self, identity: MemoryIdentity, limit: int, before: SummaryReadPosition | None
+    ) -> list[Summary]: ...
+
     def source_created_at(
         self, identity: MemoryIdentity, source_ids: list[int]
     ) -> datetime | None: ...
@@ -226,8 +251,12 @@ class KnowledgeRepository(Protocol):
         self, identity: MemoryIdentity, limit: int
     ) -> list[Summary]: ...
 
+    def get_vector_record(
+        self, identity: MemoryIdentity, record_type: str, record_id: int, *, for_update: bool = False
+    ) -> Profile | Fact | Event | Summary | None: ...
+
     def get_active_profile(
-        self, identity: MemoryIdentity, category: str, key: str
+        self, identity: MemoryIdentity, category: str, key: str, subject_key: str | None = None
     ) -> Optional[Profile]: ...
 
     def get_exact_fact(
@@ -239,7 +268,7 @@ class KnowledgeRepository(Protocol):
     ) -> Optional[Fact]: ...
 
     def get_conflicting_facts(
-        self, identity: MemoryIdentity, subject: str, predicate: str
+        self, identity: MemoryIdentity, subject: str, predicate: str, subject_key: str | None = None
     ) -> list[Fact]: ...
 
     def lock_fact_scope(
@@ -251,6 +280,9 @@ class KnowledgeRepository(Protocol):
     def save_fact(self, fact: Fact) -> Fact: ...
 
     def add_event(self, event: Event) -> Event: ...
+
+    def save_evidence(self, identity: MemoryIdentity, record_type: str, record_id: int,
+                      refs: list[dict[str, Any]], pipeline_version: str, context_fingerprint: str) -> None: ...
 
     def add_conflict(self, conflict: ConflictLog) -> ConflictLog: ...
 
@@ -285,7 +317,7 @@ class ArchiveRepository(Protocol):
 class RedistillProgressRepository(Protocol):
     """Sync SQL repository for re-distillation progress."""
 
-    def exists(self, content_hash: str, model: str) -> bool: ...
+    def exists(self, content_hash: str, model: str, pipeline_version: str = "legacy", context_fingerprint: str = "legacy") -> bool: ...
 
     def add(
         self,
@@ -293,6 +325,7 @@ class RedistillProgressRepository(Protocol):
         model: str,
         l3_path: Optional[str],
         l3_line: Optional[int],
+        pipeline_version: str = "legacy", context_fingerprint: str = "legacy",
     ) -> bool: ...
 
 
@@ -309,14 +342,19 @@ class VectorStorePort(Protocol):
         self, collection_name: str, summary: Summary, vector: list[float]
     ) -> bool: ...
 
+    async def upsert_l2_knowledge(
+        self, collection_name: str, record_type: str, record: Profile | Fact | Event | Summary, vector: list[float]
+    ) -> bool: ...
+
     async def search(
         self,
         collection_name: str,
         query_vector: list[float],
         top_k: int = 5,
         filter_agent_id: Optional[str] = None,
-        filters: Optional[dict[str, str]] = None,
+        filters: Optional[dict[str, str | None]] = None,
         offset: int = 0,
+        memory_type: str | None = None,
     ) -> list[dict[str, Any]]: ...
 
     async def get_collections(self) -> list[str]: ...
@@ -331,7 +369,7 @@ class EmbeddingPort(Protocol):
 
 
 class LLMPort(Protocol):
-    """Async OpenAI-compatible LLM client."""
+    """Async LLM provider."""
 
     async def chat(
         self,
@@ -431,3 +469,13 @@ class OutboxRepository(Protocol):
         available_at: datetime,
         max_attempts: int,
     ) -> bool: ...
+
+
+class LexicalSearchPort(Protocol):
+    """Scoped candidates hydrated from authoritative records."""
+
+    def search(self, identity: MemoryIdentity, query: str, corpus: str, limit: int) -> tuple[list[tuple[Document, float]], list[tuple[Document, float]]]: ...
+
+    def vectors(self, identity: MemoryIdentity, vector_ids: list[str], kind: str) -> dict[str, Document]: ...
+
+    def l2_vectors(self, identity: MemoryIdentity, refs: list[tuple[str, int]]) -> dict[tuple[str, int], Document]: ...

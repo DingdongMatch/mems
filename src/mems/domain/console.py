@@ -67,6 +67,8 @@ class ConsoleAgentsResponse(ConsolePage):
 
 
 class ConsoleKnowledgeItem(BaseModel):
+    subject_kind: str | None = None
+    subject: str | None = None
     id: int
     kind: Literal["profile", "summary"]
     summary: str

@@ -115,6 +115,16 @@ body.mermaid-zoom-open {
   overflow: hidden;
 }
 
+@media (max-width: 640px) {
+  .vp-doc table {
+    display: block;
+    width: max-content;
+    max-width: 100%;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+}
+
 @media print {
   .mermaid-zoom-btn,
   .mermaid-zoom-modal {

@@ -10,7 +10,7 @@ from mems.domain.outbox import OutboxEventType, outbox_aggregate_key
 from mems.infrastructure.persistence.models import (
     MemsL1Episodic,
     MemsL2Fact,
-    MemsL2ProfileItem,
+    MemsL2Profile,
     MemsOutbox,
 )
 from mems.infrastructure.persistence.repositories import build_repositories
@@ -34,7 +34,7 @@ def test_high_importance_write_distills_immediately(test_app, monkeypatch):
 
     with TestClient(app) as client:
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_important",
                 "importance_score": 0.9,
@@ -43,7 +43,7 @@ def test_high_importance_write_distills_immediately(test_app, monkeypatch):
                 ],
             },
         )
-        assert response.status_code == 200
+        assert response.status_code == 201
 
     worker = build_outbox_worker()
     asyncio.run(_drain_worker(worker))
@@ -57,8 +57,8 @@ def test_high_importance_write_distills_immediately(test_app, monkeypatch):
         assert (
             len(
                 session.exec(
-                    select(MemsL2ProfileItem).where(
-                        MemsL2ProfileItem.agent_id == "agent_important"
+                    select(MemsL2Profile).where(
+                        MemsL2Profile.agent_id == "agent_important"
                     )
                 ).all()
             )
@@ -72,14 +72,14 @@ def test_write_does_not_distill_below_threshold(test_app):
 
     with TestClient(app) as client:
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_quiet",
                 "importance_score": 0.5,
                 "messages": [{"role": "user", "content": "Hello, nice day."}],
             },
         )
-        assert response.status_code == 200
+        assert response.status_code == 201
 
     worker = build_outbox_worker()
     asyncio.run(_drain_worker(worker))
@@ -99,7 +99,7 @@ def test_write_triggers_distill_when_threshold_reached(test_app, monkeypatch):
 
     with TestClient(app) as client:
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_distill",
                 "messages": [
@@ -107,7 +107,7 @@ def test_write_triggers_distill_when_threshold_reached(test_app, monkeypatch):
                 ],
             },
         )
-        assert response.status_code == 200
+        assert response.status_code == 201
 
     worker = build_outbox_worker()
     asyncio.run(_drain_worker(worker))
@@ -135,7 +135,7 @@ def test_distill_batch_orders_by_importance(test_app, monkeypatch):
 
     with TestClient(app) as client:
         client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_order",
                 "importance_score": 0.5,
@@ -143,7 +143,7 @@ def test_distill_batch_orders_by_importance(test_app, monkeypatch):
             },
         )
         client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_order",
                 "importance_score": 0.9,
@@ -174,17 +174,20 @@ def test_failed_distill_event_is_retried_instead_of_marked_done(test_app, monkey
         async def chat(self, **kwargs):
             raise RuntimeError("LLM unavailable")
 
-    monkeypatch.setattr("mems.interfaces.bootstrap.get_llm_port", lambda: FailingLLM())
+    async def get_failing_llm():
+        return FailingLLM()
+
+    monkeypatch.setattr("mems.interfaces.bootstrap.get_llm_service", get_failing_llm)
     with TestClient(app) as client:
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_retry",
                 "importance_score": 0.9,
                 "content": "The user strongly prefers Python for backend development.",
             },
         )
-        assert response.status_code == 200
+        assert response.status_code == 201
 
     worker = build_outbox_worker()
     assert asyncio.run(worker.run_once()) >= 1
@@ -204,14 +207,14 @@ def test_outbox_deduplicates_distill_due(test_app):
 
     with TestClient(app) as client:
         client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_dedupe",
                 "messages": [{"role": "user", "content": "first memory"}],
             },
         )
         client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_dedupe",
                 "messages": [{"role": "user", "content": "second memory"}],
@@ -232,11 +235,11 @@ def test_coalesced_distill_drains_more_batches_than_retry_limit(test_app, monkey
     monkeypatch.setattr(settings, "DISTILL_IMMEDIATE_BATCH_SIZE", 1)
     with TestClient(app) as client:
         for index in range(7):
-            response = client.post("/v1/mems/write", json={
+            response = client.post("/v1/memories", json={
                 "agent_id": "burst", "importance_score": 0.9,
                 "content": f"I like Python, preference {index}",
             })
-            assert response.status_code == 200
+            assert response.status_code == 201
     asyncio.run(build_outbox_worker().run_once())
     with Session(engine) as session:
         records = session.exec(select(MemsL1Episodic)).all()
@@ -256,10 +259,10 @@ def test_disabled_llm_does_not_enqueue_or_retry_distillation(test_app, monkeypat
     monkeypatch.setattr(settings, "LLM_PROVIDER", None)
     with TestClient(app) as client:
         for importance in [0.5, 0.9]:
-            assert client.post("/v1/mems/write", json={
+            assert client.post("/v1/memories", json={
                 "agent_id": "embedding_only", "importance_score": importance,
                 "content": "I like Python",
-            }).status_code == 200
+            }).status_code == 201
     with Session(engine) as session:
         repos = build_repositories(session)
         assert all(item.event_type == OutboxEventType.VECTOR_SYNC for item in session.exec(select(MemsOutbox)).all())
@@ -285,7 +288,7 @@ def test_write_during_claimed_trigger_is_not_lost(test_app, monkeypatch):
             ("claimed_global", 0.5, "_handle_distill_due"),
         ]:
             payload = {"agent_id": agent, "importance_score": importance, "content": "I use Python"}
-            assert client.post("/v1/mems/write", json=payload).status_code == 200
+            assert client.post("/v1/memories", json=payload).status_code == 201
             worker = build_outbox_worker()
             original = getattr(worker, handler_name)
             injected = False
@@ -296,9 +299,9 @@ def test_write_during_claimed_trigger_is_not_lost(test_app, monkeypatch):
                 if not injected:
                     injected = True
                     # Commit between the handler's final query and mark_done.
-                    assert client.post("/v1/mems/write", json={
+                    assert client.post("/v1/memories", json={
                         **payload, "content": "I use Rust now",
-                    }).status_code == 200
+                    }).status_code == 201
 
             monkeypatch.setattr(worker, handler_name, handle)
             asyncio.run(worker.run_once())

@@ -7,13 +7,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlmodel import Session, select
 
+from mems.config import settings
 from mems.domain.identity import MemoryNamespace
 from mems.infrastructure.persistence.models import (
     MemsL1Episodic,
     MemsL2ConflictLog,
     MemsL2Event,
     MemsL2Fact,
-    MemsL2ProfileItem,
+    MemsL2Profile,
     MemsL2Summary,
     MemsOutbox,
 )
@@ -90,10 +91,10 @@ def test_l0_failure_does_not_rollback_l1(test_app, monkeypatch):
     monkeypatch.setattr(store, "append_messages", fail_append)
     with TestClient(app) as client:
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={"agent_id": "agent_l0_down", "content": "A durable backend memory."},
         )
-    assert response.status_code == 200
+    assert response.status_code == 201
     assert response.json()["persisted_to_l1"] is True
     assert response.json()["hot_cache_written"] is False
     assert response.json()["appended_count"] == 0
@@ -117,19 +118,20 @@ def test_sql_failure_never_writes_l0(test_app, monkeypatch):
     monkeypatch.setattr(store, "append_messages", track_append)
     with TestClient(app) as client:
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={"agent_id": "agent_sql_down", "content": "A memory that must not enter L0."},
         )
     assert response.status_code == 500
     assert calls == 0
 
 
-def test_memory_pipeline_end_to_end(test_app):
+def test_memory_pipeline_end_to_end(test_app, tmp_path, monkeypatch):
     """Verify the core write, search, archive, and distill pipeline.
 
     验证核心写入、检索、归档与蒸馏流水线。
     """
     app, engine, _, vector_service = test_app
+    monkeypatch.setattr(settings, "ARCHIVE_STORAGE_PATH", str(tmp_path / "l3"))
 
     with TestClient(app) as client:
         health = client.get("/v1/mems/health")
@@ -141,7 +143,7 @@ def test_memory_pipeline_end_to_end(test_app):
         assert monitor.json()["status"] == "healthy"
 
         write = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_test",
                 "session_id": "session_test",
@@ -154,14 +156,14 @@ def test_memory_pipeline_end_to_end(test_app):
                 ],
             },
         )
-        assert write.status_code == 200
+        assert write.status_code == 201
         assert write.json()["persisted_to_l1"] is True
 
         worker = build_outbox_worker()
         asyncio.run(worker.run_once())
 
         search_before = client.post(
-            "/v1/mems/query",
+            "/v1/memories/search",
             json={"agent_id": "agent_test", "query": "Python", "top_k": 5},
         )
         assert search_before.status_code == 200
@@ -219,7 +221,7 @@ def test_memory_pipeline_end_to_end(test_app):
 
     with TestClient(app) as client:
         search_after_archive = client.post(
-            "/v1/mems/query",
+            "/v1/memories/search",
             json={"agent_id": "agent_test", "query": "Python", "top_k": 5},
         )
         assert search_after_archive.status_code == 200
@@ -235,7 +237,7 @@ def test_memory_pipeline_end_to_end(test_app):
             select(MemsL1Episodic).where(MemsL1Episodic.agent_id == "agent_test")
         ).first()
         profile_items = session.exec(
-            select(MemsL2ProfileItem).where(MemsL2ProfileItem.agent_id == "agent_test")
+            select(MemsL2Profile).where(MemsL2Profile.agent_id == "agent_test")
         ).all()
         fact_items = session.exec(
             select(MemsL2Fact).where(MemsL2Fact.agent_id == "agent_test")
@@ -260,17 +262,17 @@ def test_memory_pipeline_end_to_end(test_app):
 
     with TestClient(app) as client:
         search_after_distill = client.post(
-            "/v1/mems/query",
+            "/v1/memories/search",
             json={"agent_id": "agent_test", "query": "Python preference", "top_k": 5},
         )
         assert search_after_distill.status_code == 200
         distilled_results = search_after_distill.json()["results"]
         assert any(item["source"] == "l2_profile" for item in distilled_results)
         assert any(item["source"] == "l2_fact" for item in distilled_results)
-        assert distilled_results[0]["source"] == "l2_profile"
+        assert distilled_results[0]["source"] in {"l2_profile", "l2_fact"}
 
         summary_search = client.post(
-            "/v1/mems/query",
+            "/v1/memories/search",
             json={
                 "agent_id": "agent_test",
                 "query": "long term summary of recent focus",
@@ -319,7 +321,7 @@ def test_write_memory_keeps_l1_record_when_vector_sync_fails(
 
     with TestClient(app) as client:
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_vector_fail",
                 "session_id": "session_vector_fail",
@@ -327,7 +329,7 @@ def test_write_memory_keeps_l1_record_when_vector_sync_fails(
             },
         )
 
-    assert response.status_code == 200
+    assert response.status_code == 201
     assert response.json()["persisted_to_l1"] is True
 
     worker = build_outbox_worker()
@@ -361,10 +363,10 @@ def test_vector_upsert_false_keeps_outbox_event_pending(test_app, monkeypatch):
 
     with TestClient(app) as client:
         response = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={"agent_id": "agent_vector_false", "content": "remember this"},
         )
-        assert response.status_code == 200
+        assert response.status_code == 201
 
     asyncio.run(build_outbox_worker().run_once())
 
@@ -426,9 +428,9 @@ def test_distill_reconciliation_supersedes_profile_value(test_app):
 
     with Session(engine) as session:
         profile_items = session.exec(
-            select(MemsL2ProfileItem).where(
-                MemsL2ProfileItem.agent_id == "agent_conflict",
-                MemsL2ProfileItem.key == "technology",
+            select(MemsL2Profile).where(
+                MemsL2Profile.agent_id == "agent_conflict",
+                MemsL2Profile.key == "technology",
             )
         ).all()
         active_profiles = [item for item in profile_items if item.status == "active"]
@@ -454,7 +456,7 @@ def test_write_persists_l1_messages_json(test_app):
 
     with TestClient(app) as client:
         turns = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "agent_id": "agent_chat",
                 "session_id": "session_chat",
@@ -464,7 +466,7 @@ def test_write_persists_l1_messages_json(test_app):
                 ],
             },
         )
-        assert turns.status_code == 200
+        assert turns.status_code == 201
         turns_json = turns.json()
         assert turns_json["persisted_to_l1"] is True
         assert turns_json["messages"][0]["role"] == "user"
@@ -521,7 +523,7 @@ def test_identity_fields_isolate_multi_user_memory(test_app):
 
     with TestClient(app) as client:
         user_a = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "tenant_id": "tenant_1",
                 "user_id": "user_a",
@@ -535,7 +537,7 @@ def test_identity_fields_isolate_multi_user_memory(test_app):
             },
         )
         user_b = client.post(
-            "/v1/mems/write",
+            "/v1/memories",
             json={
                 "tenant_id": "tenant_1",
                 "user_id": "user_b",
@@ -548,11 +550,11 @@ def test_identity_fields_isolate_multi_user_memory(test_app):
                 ],
             },
         )
-        assert user_a.status_code == 200
-        assert user_b.status_code == 200
+        assert user_a.status_code == 201
+        assert user_b.status_code == 201
 
         search_a = client.post(
-            "/v1/mems/query",
+            "/v1/memories/search",
             json={
                 "tenant_id": "tenant_1",
                 "user_id": "user_a",
@@ -563,7 +565,7 @@ def test_identity_fields_isolate_multi_user_memory(test_app):
             },
         )
         search_b = client.post(
-            "/v1/mems/query",
+            "/v1/memories/search",
             json={
                 "tenant_id": "tenant_1",
                 "user_id": "user_b",

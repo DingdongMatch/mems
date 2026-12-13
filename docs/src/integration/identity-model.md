@@ -90,7 +90,7 @@ L3 JSONL       : original identity fields and archive provenance
 ```
 
 Identity columns remain available for explicit filtering, indexing, reporting,
-and migrations. `MemoryNamespace` supplies the shared canonical partition
+and inspection. `MemoryNamespace` supplies the shared canonical partition
 representation; it does not replace identity fields or authorize access by
 itself.
 

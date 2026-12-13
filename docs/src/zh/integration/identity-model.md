@@ -30,7 +30,7 @@ identity 与 namespace 组合后的规范 JSON 键（包括版本标记和路径
 生成的不可变值对象，规范路径带版本号：
 
 ```text
-("v1", "tenant", <tenant_id>, "user", <user_id>, "agent", <agent_id>, "memories")
+("v1", "tenant", <tenant_id>, "user", <user_id>, "agent", <agent_id>, "memories", ...<namespace>)
 ```
 
 请求 `namespace` 是不透明路径段列表，不是完整存储 namespace，也不代表权限。省略或
@@ -47,7 +47,7 @@ identity 与 namespace 组合后的规范 JSON 键（包括版本标记和路径
 ```python
 class MemoryNamespace(BaseModel):
     model_config = ConfigDict(frozen=True)
-    segments: tuple[str, ...]
+    segments: tuple[str | None, ...]
 ```
 
 长期记忆 namespace 不包含 `session_id`，因此可以跨会话召回。L0 可将
@@ -74,7 +74,7 @@ Qdrant payload ：identity 与 namespace 过滤向量候选
 L3 JSONL       ：原始 identity 字段与归档溯源
 ```
 
-Identity 列继续保留，用于显式过滤、索引、报表和迁移。`MemoryNamespace` 提供
+Identity 列继续保留，用于显式过滤、索引、报表和检查。`MemoryNamespace` 提供
 统一的规范分区表示；它不替代 identity 字段，也不能单独授予访问权限。
 
 ## 检查清单
