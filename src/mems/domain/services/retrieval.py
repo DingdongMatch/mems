@@ -11,6 +11,8 @@ import re
 from typing import Any, Iterable, Mapping, Sequence
 import unicodedata
 
+PROTECTED_MODES = frozenset({"protected_hybrid", "subject_hybrid"})
+SOURCE_MODES = PROTECTED_MODES | {"source_hybrid"}
 TOKENIZER_VERSION = "ascii-cjk-bigram-subject-v2"
 FIELDS = {
     "l1": ("content",),
@@ -58,9 +60,8 @@ def entities_of(kind: str, record: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(sorted(e for e in entities if e not in GENERIC_ENTITIES and entity_terms(e)))
 
 
-def entity_coverage(query: str, entities: Sequence[str]) -> float:
-    normalized = normalize_entity(query)
-    count = 0
+def _matched_entities(normalized: str, entities: Sequence[str]) -> list[str]:
+    matched = []
     for entity in entities:
         # Unicode word boundaries protect Latin names embedded in larger words.
         pattern = re.escape(entity)
@@ -68,8 +69,24 @@ def entity_coverage(query: str, entities: Sequence[str]) -> float:
             pattern = r"(?<!\w)" + pattern
         if entity[-1].isascii() and (entity[-1].isalnum() or entity[-1] == "_"):
             pattern += r"(?!\w)"
-        count += bool(re.search(pattern, normalized))
-    return count / len(entities) if entities else 0.0
+        if re.search(pattern, normalized):
+            matched.append(entity)
+    return matched
+
+
+def entity_coverage(query: str, entities: Sequence[str]) -> float:
+    return len(_matched_entities(normalize_entity(query), entities)) / len(entities) if entities else 0.0
+
+
+def entity_weights(query: str, rows: Sequence[Sequence[str]]) -> list[float]:
+    """Discount frequent complete matches before truncating the partition's entity route."""
+    normalized = normalize_entity(query)
+    matches = [_matched_entities(normalized, names) for names in rows]
+    frequencies = Counter(name for names in matches for name in set(names))
+    return [
+        sum(1 / math.sqrt(frequencies[name]) for name in matched) / len(names) if names else 0.0
+        for matched, names in zip(matches, rows)
+    ]
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +102,7 @@ class Document:
     entities: tuple[str, ...] = ()
     created_at: datetime | None = None
     session_id: str | None = None
+    named_subject: str | None = None
 
     @property
     def text(self) -> str:
@@ -100,14 +118,17 @@ def eligible(kind: str, row: Mapping[str, Any]) -> bool:
 def make_document(kind: str, row: Mapping[str, Any]) -> Document:
     fields = tuple((f, str(row[f])) for f in FIELDS[kind] if row.get(f) not in (None, ""))
     rid = int(row["id"])
+    # The speaker of an L1 turn and the object of a fact are not its attributed subject.
+    entities = entities_of(kind, row)
+    subject = normalize_entity(row.get("subject") or "") if row.get("subject_kind") == "named" else ""
     return Document(
         key=f"{kind}:{rid:012d}", kind=kind, record_id=rid,
         scope=tuple(row.get(f) for f in ("tenant_id", "user_id", "agent_id", "namespace")),
         content=str(row["content"]) if kind in ("l1", "summaries") else "\n".join(f"{f}: {v}" for f, v in fields),
         fields=fields, source_ids=frozenset([rid] if kind == "l1" else row.get("source_l1_ids", [])),
-        vector_id=row.get("vector_id"), entities=entities_of(kind, row),
+        vector_id=row.get("vector_id"), entities=entities,
         created_at=row.get("created_at") or row.get("last_verified_at"),
-        session_id=row.get("session_id"),
+        session_id=row.get("session_id"), named_subject=subject if subject in entities else None,
     )
 
 
@@ -147,18 +168,21 @@ def lexical_rank(docs: Sequence[Document], query: str, limit: int) -> list[tuple
     return sorted(((d, s) for d, s in zip(docs, scores) if s > 0), key=lambda x: (-x[1], x[0].key))[:limit]
 
 
-def rrf(routes: Sequence[Sequence[tuple[Document, float]]], constant: int = 10) -> list[tuple[Document, float]]:
+def rrf(
+    routes: Sequence[Sequence[tuple[Document, float]]], constant: int = 10,
+    *, weighted_route: int | None = None,
+) -> list[tuple[Document, float]]:
     scores: dict[str, float] = defaultdict(float)
     documents = {}
-    for route in routes:
+    for index, route in enumerate(routes):
         seen = set()
         rank = 0
-        for doc, _ in route:
+        for doc, weight in route:
             if doc.key in seen:
                 continue
             seen.add(doc.key)
             rank += 1
-            scores[doc.key] += 1.0 / (constant + rank)
+            scores[doc.key] += (weight if index == weighted_route else 1.0) / (constant + rank)
             documents[doc.key] = doc
     return sorted(((documents[k], s) for k, s in scores.items()), key=lambda x: (-x[1], x[0].kind == "l0", x[0].key))
 
@@ -198,17 +222,107 @@ def select_results(
     return selected, skipped
 
 
+def source_support(
+    vectors: Sequence[tuple[Document, float]], constant: int,
+) -> dict[tuple[tuple[Any, ...], int], float]:
+    """One vote per L1 source at most, irrespective of the number of derived records."""
+    votes: dict[tuple[tuple[Any, ...], int], float] = {}
+    for rank, (doc, _) in enumerate(vectors, 1):
+        if not doc.source_ids:
+            continue
+        share = 1.0 / ((constant + rank) * len(doc.source_ids))
+        for source_id in doc.source_ids:
+            key = (doc.scope, source_id)
+            votes[key] = max(votes.get(key, 0.0), share)
+    return votes
+
+
+def _subject_conflicts(
+    query: str, routes: Sequence[Sequence[tuple[Document, float]]],
+) -> set[str]:
+    """A single known name is a soft signal. Ambiguous or unattributed queries stay neutral."""
+    names: dict[tuple[Any, ...], set[str]] = defaultdict(set)
+    for route in routes:
+        for doc, _ in route:
+            if doc.named_subject:
+                names[doc.scope].add(doc.named_subject)
+    normalized = normalize_entity(query)
+    conflicts: set[str] = set()
+    for scope, subjects in names.items():
+        matched = _matched_entities(normalized, sorted(subjects))
+        if len(matched) == 1:
+            conflicts.update(doc.key for route in routes for doc, _ in route
+                             if doc.scope == scope and doc.named_subject
+                             and doc.named_subject != matched[0])
+    return conflicts
+
+
+def _supplement_key(
+    ranked: Sequence[tuple[Document, float]], knowledge: Sequence[tuple[Document, float]],
+    conflicts: set[str], top_k: int, max_chars: int,
+) -> str | None:
+    """Check coverage after whole-record selection, before granting at most one extra vote."""
+    selected, _ = select_results(ranked, top_k, max_chars, True)
+    seen = {doc.content for doc, _ in selected}
+    covered: dict[tuple[Any, ...], set[int]] = defaultdict(set)
+    for doc, _ in selected:
+        covered[doc.scope].update(doc.source_ids)
+    for doc, _ in knowledge[:2]:
+        if (doc.key not in conflicts and doc.content not in seen and len(doc.content) <= max_chars
+                and doc.source_ids - covered[doc.scope]):
+            return doc.key
+    return None
+
+
 def rank_hybrid(
     l1_vector: Sequence[tuple[Document, float]], l1_bm25: Sequence[tuple[Document, float]],
     l2_bm25: Sequence[tuple[Document, float]] = (), l2_vector: Sequence[tuple[Document, float]] = (),
     entities: Sequence[tuple[Document, float]] = (), l0: Sequence[tuple[Document, float]] = (),
-    *, mode: str = "hybrid", candidate_k: int = 64, constant: int = 10,
+    *, mode: str = "hybrid", candidate_k: int = 64, constant: int = 10, top_k: int = 5,
+    query: str = "", max_chars: int = 32000,
 ) -> list[tuple[Document, float]]:
-    routes = [list(l1_vector)[:candidate_k], list(l1_bm25)[:candidate_k]]
+    routes = [l1_vector[:candidate_k], l1_bm25[:candidate_k]]
+    if mode == "l1_hybrid":
+        return rrf(routes, constant)
+    if mode != "hybrid" and mode not in SOURCE_MODES:
+        raise ValueError("Unknown retrieval mode")
+    lexical, vectors = l2_bm25[:candidate_k], l2_vector[:candidate_k]
+    knowledge = rrf(
+        [lexical, vectors, entities[:candidate_k]], constant,
+        weighted_route=2 if mode in SOURCE_MODES else None,
+    )[:candidate_k]
+    ranked = rrf([*routes, knowledge, l0[:candidate_k]], constant)
     if mode == "hybrid":
-        l2 = rrf([list(l2_bm25)[:candidate_k], list(l2_vector)[:candidate_k], list(entities)[:candidate_k]], constant)[:candidate_k]
-        routes.extend([l2, list(l0)[:candidate_k]])
-    return rrf(routes, constant)
+        return ranked
+
+    votes = source_support(vectors, constant)
+    boosted = [
+        (doc, score + votes.get((doc.scope, int(doc.record_id)), 0.0) if doc.kind == "l1" else score)
+        for doc, score in ranked
+    ]
+    boosted.sort(key=lambda x: (-x[1], x[0].kind == "l0", x[0].key))
+    # Protect a strong lexical match whose evidence is absent from the provisional
+    # originals. It still competes on score and must fit the normal selection budget.
+    if lexical:
+        lead = lexical[0][0]
+        covered = {sid for doc, _ in boosted[:top_k] if doc.kind == "l1" and doc.scope == lead.scope
+                   for sid in doc.source_ids}
+        if not lead.source_ids or not lead.source_ids <= covered:
+            boosted = [(doc, score + 1 / (constant + 1) if doc.key == lead.key else score)
+                       for doc, score in boosted]
+            boosted.sort(key=lambda x: (-x[1], x[0].kind == "l0", x[0].key))
+    if mode in PROTECTED_MODES and knowledge:
+        conflicts = set[str]()
+        if mode == "subject_hybrid":
+            conflicts = _subject_conflicts(query, [lexical, vectors, entities[:candidate_k]])
+            # Discount the complete direct score, including any lead BM25 vote. Keep L1 support.
+            boosted = [(doc, score * .5 if doc.key in conflicts else score) for doc, score in boosted]
+        extra = _supplement_key(boosted, knowledge, conflicts, top_k, max_chars)
+        if extra is not None:
+            boosted = [(doc, score + 1 / (constant + 1) if doc.key == extra else score)
+                       for doc, score in boosted]
+        boosted.sort(key=lambda x: (-x[1], x[0].kind == "l0", x[0].key))
+    return boosted
 
 
 def with_score_content(doc: Document, **changes: Any) -> Document:

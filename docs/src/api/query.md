@@ -156,7 +156,7 @@ obtains `max(QUERY_CANDIDATE_K, top_k)` records (default 64) before fusion.
   vectors for every L2 knowledge type, and complete entity matches. It then becomes **one** global
   route alongside L1 vector, L1 BM25 and L0 BM25. There is no recent-80 prefilter.
   Confidence, importance, intent, verification decay and recency add no points.
-- L2 vectors are query candidates only: each hit is resolved back to the current
+- The service resolves each L2 vector hit back to the current
   SQL row under the exact tenant/user/agent/namespace, and inactive profiles or
   facts are excluded. Outbox synchronization is eventually consistent; new L2 records enqueue
   vector synchronization as part of their transaction.
@@ -184,8 +184,20 @@ tokens. Scores are ranking signals, not probabilities or factual correctness.
 
 ### Server modes and PostgreSQL lexical index
 
-`QUERY_RETRIEVAL_MODE=hybrid` is default; `l1_hybrid` restricts recall to L1 vector
-+ BM25. `QUERY_LEXICAL_BACKEND=indexed` uses a transactional derived projection
+`QUERY_RETRIEVAL_MODE=source_hybrid` enables three adjustments to the base ranking.
+
+1. Before limiting the entity route, count documents matching each complete entity in the exact L2 partition. Each match contributes `1 / sqrt(df)` divided by the number of entities on that document. Their sum determines both entity rank and the weight of that route's internal RRF vote.
+2. A vector match at one-based L2 rank `r` gives each of its `n` distinct SQL sources `1 / ((QUERY_RRF_CONSTANT + r) * n)`. Each existing L1 candidate gets its strongest such vote. Empty source lists give no vote. This adds no model calls or lookups for missing sources.
+3. The first L2 BM25 match in the fused pool gains `1 / (QUERY_RRF_CONSTANT + 1)` if it has no sources or its sources are not fully covered by L1 in the provisional top_k. Selection still applies overlap, deduplication and the whole-record budget. No slot is reserved.
+
+Two additional server modes build on `source_hybrid`.
+
+- `protected_hybrid` runs provisional selection with the request's actual context budget, overlap and deduplication rules. It considers only the first two matches in the internal L2 fusion. The first unselected match whose text fits the total budget, differs from the selected text and adds a source in its partition gains one extra `1 / (QUERY_RRF_CONSTANT + 1)` vote. Selection runs again with the same limits. This does not guarantee a slot.
+- `subject_hybrid` also checks complete names from the scoped L2 candidates before provisional selection. If exactly one explicit named subject matches the query, other named subjects receive half their direct score, including any lexical bonus, and cannot receive the supplemental vote. This leaves L1 source votes intact. Only named profiles, facts and events supply subjects. Speakers, fact objects, summaries, owner and unknown records supply no such signal. Names alone cannot establish event roles. Ambiguous or absent matches leave scores unchanged.
+
+Use `hybrid` for the original unweighted hierarchical RRF without those adjustments, or `l1_hybrid` for L1 vector and BM25 alone. Restart the API to change modes. Neither the request nor stored data changes.
+
+`QUERY_LEXICAL_BACKEND=indexed` uses a transactional derived projection
 and native GIN arrays. Incomplete or version-mismatched indexes explicitly fall
 back to scan; `QUERY_LEXICAL_BACKEND=scan` is the reference and operational rollback.
 These are server settings, not request fields.

@@ -171,3 +171,59 @@ def test_l2_mutations_and_source_merge_rollback(test_app):
         session.rollback()
         assert any(d.content == "Ann uses Rust" for d, _ in repo.search(identity, "Rust", "l2", 64)[0])
     assert verify(engine)["ok"]
+
+
+def test_source_mode_uses_hydrated_provenance_and_preserves_control(test_app, monkeypatch):
+    from mems.infrastructure.external.vector_payload import l2_payload
+    from mems.infrastructure.persistence.models import MemsL2Summary
+
+    app, engine, _, vector = test_app
+    ident = MemoryIdentity(agent_id='source-support')
+    with Session(engine) as session:
+        first, second = (seed(session, ident, content) for content in ['shared alpha', 'shared beta'])
+        knowledge = MemsL2Summary(agent_id=ident.agent_id, namespace=ident.namespace_key,
+                                  content='a derived observation', source_l1_ids=[second.id])
+        session.add(knowledge)
+        session.flush()
+        sync_projection(session, 'summaries', knowledge)
+        payload = l2_payload(record_type='summary', record_id=knowledge.id, tenant_id=None,
+                             user_id=None, agent_id=ident.agent_id, namespace=ident.namespace_key,
+                             content='stale text', source_l1_ids=[first.id])
+        asyncio.run(vector.upsert(f'agent_{ident.agent_id}', [
+            {'id': payload['vector_id'], 'vector': [1.0], 'payload': payload},
+        ]))
+        session.commit()
+    request = {'agent_id': ident.agent_id, 'query': 'shared', 'top_k': 1}
+    with TestClient(app) as client:
+        for mode, expected in [('hybrid', 'shared alpha'), ('source_hybrid', 'shared beta'),
+                               ('l1_hybrid', 'shared alpha')]:
+            monkeypatch.setattr(settings, 'QUERY_RETRIEVAL_MODE', mode)
+            result = client.post('/v1/memories/search', json=request).json()['results']
+            assert [item['content'] for item in result] == [expected]
+
+
+def test_subject_mode_hydrates_named_events_in_both_lexical_backends(test_app, monkeypatch):
+    app, engine, _, _ = test_app
+    identity = MemoryIdentity(agent_id='subject-guard')
+    with Session(engine) as session:
+        for name in ['Bob', 'Ann']:
+            event = MemsL2Event(agent_id=identity.agent_id, namespace=identity.namespace_key,
+                                subject_kind='named', subject=name, action='visited', object='Rome')
+            session.add(event)
+            session.flush()
+            sync_projection(session, 'events', event)
+        session.commit()
+    with TestClient(app) as client:
+        for backend in ['indexed', 'scan']:
+            monkeypatch.setattr(settings, 'QUERY_LEXICAL_BACKEND', backend)
+            scores = {}
+            for mode in ['source_hybrid', 'protected_hybrid', 'subject_hybrid']:
+                monkeypatch.setattr(settings, 'QUERY_RETRIEVAL_MODE', mode)
+                response = client.post('/v1/memories/search', json={
+                    'agent_id':identity.agent_id, 'query':'Ann visited Rome', 'top_k':2})
+                assert response.status_code == 200
+                items = response.json()['results']
+                assert len(items)==2 and 'subject: Ann' in items[0]['content']
+                scores[mode] = items[1]['score']
+            assert scores['protected_hybrid'] == scores['source_hybrid']
+            assert scores['subject_hybrid'] == scores['protected_hybrid'] * .5

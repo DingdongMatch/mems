@@ -23,6 +23,8 @@ Mems stores memories, recalls relevant evidence, and distills source material in
 
 A write commits L1 and its Outbox events in one transaction, then attempts the L0 cache update. A worker synchronizes vectors, distills knowledge when enabled, and archives older records. Recall combines L0/L1/L2 candidates using lexical and vector retrieval. SQL is the authority for persistent records.
 
+The default `QUERY_RETRIEVAL_MODE=source_hybrid` uses L2 vector matches to rerank the L1 originals they cite and still returns knowledge directly. Try `protected_hybrid` to supplement one missing L2 source match, or `subject_hybrid` to also discount conflicting named subjects. Set `hybrid` for the original ranking or `l1_hybrid` for L1 only, then restart the API. All modes use the same search request and data.
+
 Tenant, user, agent, and optional namespace paths select an exact memory partition. The caller must authorize that identity and business context before calling Mems.
 
 ## Run locally

@@ -23,6 +23,8 @@ Mems 保存记忆、召回相关证据，并把原始内容提炼为画像、事
 
 写入时先在同一事务中提交 L1 和 Outbox 事件，再尝试更新 L0 缓存。后台 worker 同步向量，在启用 LLM 时蒸馏知识，并归档较早的记录。召回结合 L0/L1/L2 的词法与向量候选；持久化记录以 SQL 为准。
 
+默认 `QUERY_RETRIEVAL_MODE=source_hybrid` 使用 L2 向量命中为对应 L1 原文加分，同时保留知识直返。可选 `protected_hybrid` 补充一条带新来源的 L2 知识，或 `subject_hybrid` 同时降低具名主体冲突的直返分。可设为 `hybrid` 对照原混排，或 `l1_hybrid` 仅查 L1。修改后重启 API，沿用原请求和数据。
+
 租户、用户、Agent 与可选 namespace 路径共同选择一个精确分区。调用方必须先完成身份和业务授权，再请求 Mems。
 
 ## 本地运行

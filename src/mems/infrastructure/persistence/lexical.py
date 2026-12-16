@@ -11,7 +11,7 @@ from sqlmodel import Session, select
 
 from mems.domain.identity import MemoryIdentity
 from mems.domain.services.retrieval import (
-    BM25, TOKENIZER_VERSION, Document, eligible, entity_coverage, entity_terms,
+    BM25, TOKENIZER_VERSION, Document, eligible, entity_coverage, entity_terms, entity_weights,
     make_document, search_digest, tokenize,
 )
 from mems.infrastructure.persistence.models import (
@@ -171,7 +171,12 @@ class SqlLexicalRepository:
             docs.extend(make_document(kind, row.model_dump()) for row in self.session.exec(stmt).all())
         return sorted(docs, key=lambda d: d.key)
 
-    def search(self, identity: MemoryIdentity, query: str, corpus: str, limit: int) -> tuple[list[tuple[Document, float]], list[tuple[Document, float]]]:
+    def search(self, identity: MemoryIdentity, query: str, corpus: str, limit: int, *, discount_entities: bool = False) -> tuple[list[tuple[Document, float]], list[tuple[Document, float]]]:
+        def weights(names: list[tuple[str, ...]]) -> list[float]:
+            if discount_entities:
+                return entity_weights(query, names)
+            return [entity_coverage(query, entities) for entities in names]
+
         if self.backend == "indexed":
             rows = self.session.execute(text(indexed_sql(identity.tenant_id is None, identity.user_id is None)), {
                 "tenant": identity.tenant_id, "user": identity.user_id, "agent": identity.agent_id,
@@ -182,7 +187,8 @@ class SqlLexicalRepository:
             if rows and rows[0]["ready"]:
                 self.fallback_reason = None
                 bm_rows = [r for r in rows if r["record_id"] is not None and r["is_bm25"]]
-                entity_rows = [(r, entity_coverage(query, r["entities"])) for r in rows if r["record_id"] is not None]
+                matches = [r for r in rows if r["record_id"] is not None and r["entities"]]
+                entity_rows = list(zip(matches, weights([r["entities"] for r in matches])))
                 entity_rows = sorted(((r, c) for r, c in entity_rows if c > 0), key=lambda x: (-x[1], -x[0]["score"], x[0]["record_type"], x[0]["record_id"]))[:limit]
                 chosen = [*bm_rows, *(r for r, _ in entity_rows)]
                 hydrated = self.hydrate(identity, list({(r["record_type"], r["record_id"]) for r in chosen}))
@@ -196,6 +202,6 @@ class SqlLexicalRepository:
         docs = self.scan_documents(identity, corpus)
         scores = BM25(d.text for d in docs).score(query)
         bm = sorted(((d, s) for d, s in zip(docs, scores) if s > 0), key=lambda x: (-x[1], x[0].key))[:limit]
-        ents = [(d, entity_coverage(query, d.entities), s) for d, s in zip(docs, scores)] if corpus == "l2" else []
+        ents = list(zip(docs, weights([d.entities for d in docs]), scores)) if corpus == "l2" else []
         ent = [(d, c) for d, c, s in sorted(ents, key=lambda x: (-x[1], -x[2], x[0].key)) if c > 0][:limit]
         return bm, ent

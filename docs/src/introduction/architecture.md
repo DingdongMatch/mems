@@ -47,11 +47,12 @@ flowchart LR
     Q --> L0[L0 BM25]
     Q --> L2[L2 BM25 + vectors + complete entities]
     L2 --> L2R[L2 internal RRF]
-    L1V --> R[Global equal-weight RRF]
+    L1V --> R[Global RRF]
     L1B --> R
     L0 --> R
     L2R --> R
-    R --> S[Deduplication + source overlap + whole-record budget]
+    R --> B[Source support and direct L2 ranking]
+    B --> S[Deduplication + source overlap + whole-record budget]
     S --> C[Memory candidates]
 ```
 

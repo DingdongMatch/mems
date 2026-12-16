@@ -24,7 +24,7 @@ Mems returns candidates. The caller constructs prompts, owns runtime state and c
 
 The default hybrid mode retrieves L0 snapshots, active L1 records, and L2 knowledge in the exact partition. SQL remains authoritative for current persistent content. Archived L1 is excluded from online search; an explicit [memory read](../api/write.md#read-a-memory) can still retrieve an archived resource.
 
-L2 first fuses lexical, vector, and complete-entity matches. It then participates as one route alongside L1 vector, L1 BM25, and L0 BM25 in equal-weight Reciprocal Rank Fusion. Confidence, importance, intent, recency, and verification decay do not add ranking points. Exact duplicates are removed; hybrid selection also reduces repeated evidence through source overlap. See the [Recall API](../api/query.md#retrieval-behavior) for exact parameters.
+L2 first fuses lexical, vector, and complete-entity matches. It then participates as one route alongside L1 vector, L1 BM25, and L0 BM25 in Reciprocal Rank Fusion. The default `source_hybrid` mode discounts frequent entities, boosts existing L1 candidates cited by L2 vector hits and gives the top lexical knowledge match a chance to supply missing evidence. Confidence, importance, intent, recency, and verification decay do not add ranking points. Exact duplicates are removed; hybrid selection also reduces repeated evidence through source overlap. See the [Recall API](../api/query.md#retrieval-behavior) for exact parameters.
 
 The character budget keeps whole records. Oversized records are skipped and selection continues; text is never truncated. Results can be empty even when candidate records exist.
 

@@ -301,9 +301,9 @@ async def create_memory(
     response_model=MemsSearchResponse,
     summary="Search memories / 记忆检索",
     description=(
-        "Search L0/L1/L2 using exact BM25 and hierarchical RRF with vector and complete-entity candidates. Optional max_context_chars bounds whole records (default 32000 Unicode characters including separators); top_k remains 5. "
+        "Search L0/L1/L2 using exact BM25 and hierarchical RRF with vector and complete-entity candidates. By default L2 vector hits support existing L1 candidates, frequent entities receive less weight and L2 knowledge can still be returned directly. Optional server modes protect complementary L2 results and discount conflicting named subjects. Optional max_context_chars bounds whole records (default 32000 Unicode characters including separators); top_k remains 5. "
         "Use the same optional namespace path used for writes; it selects one exact partition. Archived L1 records are excluded from default online recall.\n\n"
-        "跨 L0/L1/L2 使用精确 BM25、向量及完整实体候选分层 RRF 召回，去重后按字符预算返回完整正文；max_context_chars 默认使用服务端 32000 上限。"
+        "跨 L0/L1/L2 使用精确 BM25、向量及完整实体候选分层 RRF 召回。默认用 L2 向量命中为已有 L1 来源加分，降低高频实体权重并保留知识直返。可选服务端模式补充缺失来源的 L2 知识并降低主体冲突项的直返分。去重后按字符预算返回完整正文；max_context_chars 默认使用服务端 32000 上限。"
         "查询应使用写入时相同的可选 namespace 路径，精确检索对应分区。默认不会召回已归档的 L1 记录。"
     ),
     responses={

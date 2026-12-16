@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     LOG_HTTP_BODY_ENABLED: bool = False
     LOG_HTTP_BODY_MAX_CHARS: int = Field(default=2000, ge=0)
     HTTP_REQUEST_MAX_BYTES: int = Field(default=1024 * 1024, ge=1024)
-    QUERY_RETRIEVAL_MODE: Literal["hybrid", "l1_hybrid"] = "hybrid"
+    QUERY_RETRIEVAL_MODE: Literal["source_hybrid", "protected_hybrid", "subject_hybrid", "hybrid", "l1_hybrid"] = "source_hybrid"
     QUERY_LEXICAL_BACKEND: Literal["indexed", "scan"] = "indexed"
     QUERY_CANDIDATE_K: int = Field(default=64, ge=1)
     QUERY_RRF_CONSTANT: int = Field(default=10, ge=1)

@@ -38,6 +38,7 @@ _SAFE_FIELDS = {
     "l2_created",
     "l2_updated",
     "skipped",
+    "retrieval_mode",
     "channel_counts",
     "budget_skips",
     "elapsed_ms",

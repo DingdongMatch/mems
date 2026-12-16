@@ -144,3 +144,29 @@ def test_projection_validation_detects_manual_changes(test_app):
     assert not verify(engine)["ok"]
     with Session(engine) as session:
         assert session.get(MemsLexicalState, 1).status == "ready"
+
+
+def test_entity_discount_counts_full_partition_before_limit_and_on_fallback(test_app):
+    _, engine, _, _ = test_app
+    scope = MemoryIdentity(agent_id='entity-df')
+    other = MemoryIdentity(agent_id='entity-df', namespace_segments=('other',))
+    with Session(engine) as session:
+        for partition, subject, count in [(scope, 'Ann', 4), (scope, 'Mary', 1), (other, 'Mary', 5)]:
+            for i in range(count):
+                add(session, 'events', partition, subject=subject, subject_kind='named',
+                    action='met', object=f'team {i}')
+        session.commit()
+        for backend in ['indexed', 'scan']:
+            repo = SqlLexicalRepository(session, backend)
+            _, ent = repo.search(scope, 'Ann Mary', 'l2', 2, discount_entities=True)
+            assert [d.entities for d, _ in ent] == [('mary',), ('ann',)]
+            assert [w for _, w in ent] == [1.0, 0.5]
+            assert repo.fallback_reason is None
+            _, control = repo.search(scope, 'Ann Mary', 'l2', 2)
+            assert [w for _, w in control] == [1.0, 1.0]
+        state = session.get(MemsLexicalState, 1)
+        state.status = 'preparing'
+        session.flush()
+        repo = SqlLexicalRepository(session)
+        assert repo.search(scope, 'Ann Mary', 'l2', 2, discount_entities=True)[1] == ent
+        assert repo.fallback_reason
