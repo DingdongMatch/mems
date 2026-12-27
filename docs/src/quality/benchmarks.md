@@ -22,7 +22,7 @@ The experiment report lists mean answer context tokens as 15,219, while the deta
 
 The category split points to strong direct fact answering and weaker temporal reasoning. A review of failed temporal examples found answers that retained relative phrases such as “yesterday” or “next month” when the gold answer expected a calendar date or month. This is an error pattern in sampled answers, not a confirmed root cause. Multi-hop answers also leave room for improvement. Inspect retrieved evidence alongside each answer to separate retrieval misses from answer synthesis errors.
 
-The detailed local run artifacts are under `benchmark_reports/OmniMemEval/results/locomo/mems-omnimemeval_full_20261227/` in the development workspace. They include the experiment report, per-question answers, judge outputs, and search contexts. Search contexts contain benchmark source text and should be handled as dataset material.
+The detailed local run artifacts are under `benchmark/results/locomo/mems-omnimemeval_full_20261227/` in the development workspace. They include the experiment report, per-question answers, judge outputs, and search contexts. Search contexts contain benchmark source text and should be handled as dataset material.
 
 ## Automated coverage
 
