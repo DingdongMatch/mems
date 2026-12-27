@@ -16,7 +16,7 @@ On December 27, 2026, Mems completed the full LoCoMo User Memory set through Omn
 
 Additional answer metrics were F1 33.84%, ROUGE-1 38.02%, ROUGE-2 22.16%, ROUGE-L 36.33%, BLEU-1 24.84%, BLEU-4 11.07%, and METEOR 40.35%. BERTScore and semantic similarity were not reported. Mean search latency was 288.7 ms, with P95 at 389.9 ms. Mean write latency was 54.3 ms, with P95 at 92.2 ms.
 
-The run used top-k 20 and `workbuddy-ai/deepseek-v4.1-flash` for both answer generation and judging. Because the same model produced and judged answers, the score is model- and prompt-dependent. There was one judge run, so the reported zero standard deviation is not a repeatability estimate. The benchmark checkout also contained local Mems adapter and judge-parser changes. Treat the result as an initial Alpha baseline, not as a directly comparable leaderboard result without matching the full setup.
+The run used top-k 20 and `deepseek-v4.1-flash` for both answer generation and judging. Because the same model produced and judged answers, the score is model- and prompt-dependent. There was one judge run, so the reported zero standard deviation is not a repeatability estimate. The benchmark checkout also contained local Mems adapter and judge-parser changes. Treat the result as an initial Alpha baseline, not as a directly comparable leaderboard result without matching the full setup.
 
 The experiment report lists mean answer context tokens as 15,219, while the detailed grades file aggregates to about 14,491. This reporting discrepancy should be resolved before using context size as a precise comparison metric.
 
