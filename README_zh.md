@@ -10,6 +10,8 @@ Mems 保存记忆、召回相关证据，并把原始内容提炼为画像、事
 
 **当前处于研发实验阶段，尚未发布正式版本。** API、配置和数据库结构可能变化。开发数据视为可丢弃数据，结构变化后直接重建；项目不提供数据库升级、迁移或历史数据回填脚本。包中的版本号仅标识开发构建，不代表稳定发布。
 
+**Alpha 部署边界：**公开记忆 API 不提供内置身份认证或授权，不要直接暴露给不可信网络。应放在已认证的网关之后，并由调用方应用授权 identity 与 namespace。控制台访问令牌只保护控制台。当前文档中的部署方式面向本地单机实验，生产运维和多副本行为尚未验证。
+
 [English](README.md) · [文档站](https://dingdongmatch.github.io/mems/zh/)
 
 ## 工作方式
@@ -23,7 +25,7 @@ Mems 保存记忆、召回相关证据，并把原始内容提炼为画像、事
 
 写入时先在同一事务中提交 L1 和 Outbox 事件，再尝试更新 L0 缓存。后台 worker 同步向量，在启用 LLM 时蒸馏知识，并归档较早的记录。召回结合 L0/L1/L2 的词法与向量候选；持久化记录以 SQL 为准。
 
-默认 `QUERY_RETRIEVAL_MODE=source_hybrid` 使用 L2 向量命中为对应 L1 原文加分，同时保留知识直返。可选 `protected_hybrid` 补充一条带新来源的 L2 知识，或 `subject_hybrid` 同时降低具名主体冲突的直返分。可设为 `hybrid` 对照原混排，或 `l1_hybrid` 仅查 L1。修改后重启 API，沿用原请求和数据。
+召回固定使用一种混合排序：L2 向量命中为其 L1 来源提供支持；有价值的 L2 结果可获补充保护；明确冲突的具名主体会降权。L0/L1/L2 仍在同一精确 identity 分区内参与词法与向量召回。LoCoMo 回归中该算法优于旧 source-only 混排，但这不是普遍最优的独立证明。
 
 租户、用户、Agent 与可选 namespace 路径共同选择一个精确分区。调用方必须先完成身份和业务授权，再请求 Mems。
 
@@ -119,7 +121,7 @@ npm --prefix docs ci
 npm --prefix docs run build
 ```
 
-SQL 测试需要名称以 `_test` 结尾的专用 PostgreSQL 库；Redis、Qdrant、Embedding 和 LLM 使用 Fake。测试验证行为、隔离和事务，不代表真实模型的提取质量或生产性能。目前尚未公开可复现的基准结果。
+SQL 测试需要名称以 `_test` 结尾的专用 PostgreSQL 库；Redis、Qdrant、Embedding 和 LLM 使用 Fake。测试验证行为、隔离和事务，不代表真实模型的提取质量或生产性能。Mems 已完成 OmniMemEval 的 LoCoMo User Memory 全量评测，1,540 题全部完成，LLM-as-Judge 为 70.97%。单跳问答为 90.73%，时间推理为 32.09%。该结果只适用于本次模型和评测配置，不构成质量或性能保证。详见[评测结果与边界](docs/src/zh/quality/benchmarks.md)。
 
 建议按[快速开始](docs/src/zh/quick-start.md) → [接入总览](docs/src/zh/integration/overview.md) → API 指南阅读。内部实现与协议草案放在文档站的设计章节。
 

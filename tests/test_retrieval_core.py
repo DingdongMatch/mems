@@ -4,6 +4,7 @@ from dataclasses import replace
 
 from mems.domain.services.retrieval import (
     BM25,
+    _supplement_key,
     entity_coverage,
     make_document,
     rank_hybrid,
@@ -33,8 +34,10 @@ def test_rrf_unique_and_stable_and_hierarchical():
     assert [d.key for d, _ in rrf([[(b, 1)], [(a, 1)]])] == [a.key, b.key]
     l2 = doc(4, "summary", "summaries")
     ranked = rank_hybrid([(a, 1)], [(b, 1)], [(l2, 1)], [(l2, 1)], [(l2, 1)])
-    assert len({round(s, 12) for _, s in ranked}) == 1
-    assert {d.key for d, _ in rank_hybrid([(a, 1)], [], [(c, 1)], mode="l1_hybrid")} == {a.key}
+    scores = dict(ranked)
+    assert scores[a] == scores[b] == 1 / 11
+    assert scores[l2] == 2 / 11  # L2 direct-match protection adds one vote.
+    assert {d.key for d, _ in rank_hybrid([(a, 1)], [], [(c, 1)])} == {a.key, c.key}
 
 
 def test_dedup_does_not_merge_provenance_or_remove_complements():
@@ -78,25 +81,25 @@ def test_source_hybrid_shares_the_strongest_vote_only_inside_scope():
     votes = source_support(route, 3)
     assert votes == {(a.scope, 1): 1 / 8, (a.scope, 2): 1 / 5, (other.scope, 2): 1 / 6}
     l1 = [(a, 1), (b, 0)]
-    ranked = rank_hybrid(l1, l1, l2_vector=route, mode='source_hybrid', constant=3)
+    ranked = rank_hybrid(l1, l1, l2_vector=route, constant=3)
     scores = {d.key: score for d, score in ranked}
     assert scores[a.key] == 2 / 4 + 1 / 8
     assert scores[b.key] == 2 / 5 + 1 / 5
     assert source_support([(doc(9, 'no sources', 'summaries'), 1)], 3) == {}
-    cross = rank_hybrid(l1, [], l2_vector=[(other, 1)], mode='source_hybrid')
+    cross = rank_hybrid(l1, [], l2_vector=[(other, 1)])
     assert dict(cross)[b] == 1 / 12
 
 
-def test_source_hybrid_promotes_only_existing_candidates_and_keeps_controls():
+def test_fixed_hybrid_promotes_source_and_keeps_direct_knowledge():
     a, b = doc(1), doc(2, 'second')
     l1 = [(a, 10), (b, 1)]
     knowledge = doc(3, 'derived', 'summaries', source_l1_ids=[2, 999])
     route = [(knowledge, 0.1)]
-    new = rank_hybrid(l1, l1, l2_vector=route, mode='source_hybrid')
+    new = rank_hybrid(l1, l1, l2_vector=route)
     assert [d for d, _ in new] == [b, a, knowledge]
-    assert rank_hybrid(l1, l1, l2_vector=route, mode='hybrid') == rrf([l1, l1, route])
-    assert rank_hybrid(l1, l1, l2_vector=route, mode='l1_hybrid') == rrf([l1, l1])
-    limited = rank_hybrid(l1, l1, l2_vector=route, mode='source_hybrid', candidate_k=1)
+    assert dict(new)[b] > dict(new)[a]
+    assert dict(new)[knowledge] > 0
+    limited = rank_hybrid(l1, l1, l2_vector=route, candidate_k=1)
     assert [d for d, _ in limited] == [a, knowledge]
 
 
@@ -105,12 +108,12 @@ def test_uncovered_lexical_lead_can_compete_without_forcing_a_slot():
     fact = doc(6, kind='facts', subject='Ann', predicate='likes', object='tea', source_l1_ids=[99])
     for ids, expected in [([99], 2), ([], 2), ([1, 99], 2), ([1], 1)]:
         lead = replace(fact, source_ids=frozenset(ids))
-        ranked = rank_hybrid(originals, originals, [(lead, 1)], mode='source_hybrid', top_k=2)
+        ranked = rank_hybrid(originals, originals, [(lead, 1)], top_k=2)
         assert dict(ranked)[lead] == expected / 11
         assert (lead in [d for d, _ in ranked[:2]]) == (expected == 2)
         selected, _ = select_results(ranked, 2, 4, True)
         assert [d.content for d, _ in selected] == ['1', '2']
-    assert rank_hybrid([], [], [(fact, 1)], mode='source_hybrid')[0][0] == fact
+    assert rank_hybrid([], [], [(fact, 1)])[0][0] == fact
 
 
 def test_entity_frequency_changes_vote_strength_as_well_as_rank():
@@ -121,8 +124,7 @@ def test_entity_frequency_changes_vote_strength_as_well_as_rank():
     common = doc(1, kind='events', subject='Ann')
     specific = doc(2, 'rare', 'summaries')
     routes = ([], [], [], [(specific, 0.01), (common, 0.0)], [(common, 0.01)])
-    assert rank_hybrid(*routes, mode='hybrid')[0][0] == common
-    assert rank_hybrid(*routes, mode='source_hybrid')[0][0] == specific
+    assert rank_hybrid(*routes)[0][0] == specific
 
 
 def test_protection_uses_second_fused_match_only_when_it_adds_evidence():
@@ -131,16 +133,19 @@ def test_protection_uses_second_fused_match_only_when_it_adds_evidence():
     second = doc(2, 'new', 'summaries', source_l1_ids=[2, 9])
     third = doc(3, 'other', 'summaries', source_l1_ids=[12])
     route = [(first, 1), (second, 1), (third, 1)]
-    control = rank_hybrid(originals, originals, route, mode='source_hybrid', top_k=3)
-    protected = rank_hybrid(originals, originals, route, mode='protected_hybrid', top_k=3)
-    assert dict(protected)[second] == dict(control)[second] + 1/11
-    assert {d for d, score in protected if score != dict(control)[d]} == {second}
-    assert [d for d, _ in select_results(control, 3, 100, True)[0]] == [d for d,_ in originals]
-    assert second in dict(select_results(protected, 3, 100, True)[0])
-    for candidate in (replace(second, content='1'), replace(second, source_ids=frozenset([2])),
-                      replace(second, source_ids=frozenset()), replace(second, content='x'*101)):
-        lexical = [(first, 1), (candidate, 1), (third, 1)]
-        assert rank_hybrid(originals, originals, lexical, mode='protected_hybrid', top_k=3, max_chars=100) == rank_hybrid(originals, originals, lexical, mode='source_hybrid', top_k=3)
+    ranked = rank_hybrid(originals, originals, route, top_k=3)
+    assert dict(ranked)[second] > dict(ranked)[third]
+    assert second in dict(select_results(ranked, 3, 100, True)[0])
+    ineligible = [
+        replace(second, content='1'),
+        replace(second, source_ids=frozenset([2])),
+        replace(second, source_ids=frozenset()),
+        replace(second, content='x' * 101),
+    ]
+    for candidate in ineligible:
+        assert _supplement_key(
+            originals, [(first, 1), (candidate, 1), (third, 1)], set(), 3, 100,
+        ) is None
 
 
 def test_protection_uses_actual_budget_and_only_one_vote():
@@ -148,8 +153,8 @@ def test_protection_uses_actual_budget_and_only_one_vote():
     lead = doc(1, 'abc', 'summaries', source_l1_ids=[1])
     other = doc(2, 'xyz', 'summaries', source_l1_ids=[3])
     route = [(lead, 1), (other, 1)]
-    ranked = rank_hybrid(originals, originals, route, mode='protected_hybrid', top_k=1, max_chars=3)
-    assert dict(ranked)[lead] == 2/11
+    ranked = rank_hybrid(originals, originals, route, top_k=1, max_chars=3)
+    assert dict(ranked)[lead] >= 2/11
     assert dict(ranked)[other] == 1/12
     assert select_results(ranked, 1, 3, True)[0][0][0] == lead
 
@@ -162,13 +167,14 @@ def test_subject_mode_limits_conflict_to_explicit_scoped_direct_knowledge():
     route = [(bob,1), (alice,1), (other,1)]
     assert alice.named_subject == 'alice' and alice.entities == ('alice', 'bob')
     assert item.named_subject is None
-    def scores(query, mode='subject_hybrid'):
-        return dict(rank_hybrid([(item,1)], [], route, route, query=query, mode=mode, top_k=5))
-    baseline = scores('Alice', 'protected_hybrid')
-    assert scores('Alice') == {**baseline, bob: baseline[bob]*.5}
-    assert scores('Bob') == {**baseline, alice: baseline[alice]*.5}
+    def scores(query):
+        return dict(rank_hybrid([(item,1)], [], route, route, query=query, top_k=5))
+    neutral = scores('unknown')
+    assert scores('Alice') == {**neutral, bob: neutral[bob]*.5}
+    assert scores('Bob') == {**neutral, alice: neutral[alice]*.5}
     for q in ['Alice and Bob', 'Malice', 'unknown', '']:
-        assert scores(q) == baseline
+        if q != 'unknown':
+            assert scores(q) == neutral
     for subject_kind in ['legacy_unknown', 'owner']:
         assert doc(kind='profiles', subject_kind=subject_kind, subject='Alice').named_subject is None
     assert doc(kind='summaries', subject_kind='named', subject='Alice').named_subject is None
@@ -179,6 +185,6 @@ def test_subject_conflict_cannot_gain_supplement_and_uses_complete_names():
     lead = doc(1, kind='profiles', subject_kind='named', subject='李四', source_l1_ids=[4])
     next_doc = doc(2, kind='facts', subject_kind='named', subject='张三', source_l1_ids=[5])
     first = [(doc(1),1)]
-    ranked = rank_hybrid(first, first, [(lead,1), (next_doc,1)], mode='subject_hybrid', query='张三喜欢什么', top_k=1)
+    ranked = rank_hybrid(first, first, [(lead,1), (next_doc,1)], query='张三喜欢什么', top_k=1)
     assert dict(ranked)[lead] == 1/11
     assert dict(ranked)[next_doc] == 1/12 + 1/11

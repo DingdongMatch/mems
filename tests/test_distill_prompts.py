@@ -14,5 +14,6 @@ def test_english_instructions_preserve_language_and_evidence():
     assert not any('\u4e00' <= c <= '\u9fff' for c in EXTRACTION_SYSTEM_PROMPT + EXTRACTION_USER_PROMPT)
     for phrase in ('contiguous verbatim', 'language of their supporting source', 'name=null', 'time=null', 'empty arrays'):
         assert phrase in EXTRACTION_SYSTEM_PROMPT
-    assert pipeline_fingerprint() == pipeline_fingerprint()
-    assert pipeline_fingerprint().startswith('v2:')
+    fingerprint = pipeline_fingerprint()
+    assert fingerprint.startswith('v2:')
+    assert len(fingerprint) == 67

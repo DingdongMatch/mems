@@ -126,15 +126,14 @@ async def create_example(session: Session = Depends(get_session)):
 - `POST /v1/memories/search`: 跨 L0/L1/L2 混合召回——L0 活跃会话快照 + L1/L2 向量与
   SQL 候选。PostgreSQL GIN 投影 + 精确 BM25（ASCII 整词/连续 CJK bigram，k1=1.2/b=0.75），
   L2 先融合 BM25/全部 L2 知识向量/完整实体，再作为一路全局 RRF（默认常数 10）。
-  默认 source_hybrid 按分区内完整实体 DF 的平方根倒数降权，候选截取前计算。
+  唯一生产排序按分区内完整实体 DF 的平方根倒数降权，候选截取前计算。
   每条 L2 向量按 1/((常数+名次)×来源数) 支持同分区已有 L1 候选，同来源取最大值。
   L2 BM25 第一条若来源为空或未被暂排前 top_k 中的 L1 完全覆盖，可获一票直返加分。
-  protected_hybrid 先按预算和去重规则预选，再从 L2 内部融合前两名中给至多一条
-  未入选且补充新来源的知识加一票。subject_hybrid 在此基础上先按分区识别查询唯一命中
-  的 named 主体，其他具名主体的直返分减半，且不获补充票。L1 说话人不作主体推断。
-  hybrid 保留原等权分层融合，不启用这三项策略。
+  预选后再从 L2 内部融合前两名中给至多一条未入选且补充新来源的知识加一票。
+  若查询唯一命中分区内一个 named 主体，其他具名主体的直返分减半且不获补充票；
+  L1 说话人不作主体推断。历史排序只在离线回归工具中对照，不提供运行时模式切换。
   每路候选 max(64, top_k)，不再叠加置信度/重要度/意图/新鲜度加分；同分按稳定类型/ID。
-  QUERY_RETRIEVAL_MODE=l1_hybrid 仅查 L1；QUERY_LEXICAL_BACKEND=scan 为参考/回退。
+  QUERY_LEXICAL_BACKEND=scan 为参考/回退。
   索引未就绪或版本不匹配自动扫描；SQL 失败仍通用 500。每请求最多一次查询 Embedding。
   正文按完全相同记录/文本去重，不合并被删来源；混合模式来源 Jaccard 惩罚 0.15，不补取来源。
   max_context_chars 可选/null 使用服务端上限 32000，正数且不超上限，否则 422；按 Unicode
@@ -666,7 +665,6 @@ test 必须使用 _test 库。不创建演示数据、不调用模型、不自�
 | `REDISTILL_BATCH_SIZE` | 每次手动再蒸馏的硬上限（1-1000） |
 | `HTTP_REQUEST_MAX_BYTES` | HTTP 请求体字节上限，默认 1 MiB |
 | `QUERY_MAX_CHARS` | 查询文本字符上限，默认 8000 |
-| `QUERY_RETRIEVAL_MODE` | source_hybrid 默认 / protected_hybrid 保护 / subject_hybrid 主体降权 / hybrid 原混排对照 / l1_hybrid 纯 L1 对照 |
 | `QUERY_LEXICAL_BACKEND` | indexed 默认 / scan 参考与降级 |
 | `QUERY_CANDIDATE_K` | 每路候选默认 64，实际不低于 top_k |
 | `QUERY_RRF_CONSTANT` | 等权 RRF 常数默认 10 |

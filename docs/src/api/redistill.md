@@ -117,6 +117,19 @@ curl -X POST http://localhost:8210/v1/redistillation-runs \
 | `skipped` | number | records skipped (already processed with the current model, or missing `content`) |
 | `message` | string | result summary or error message |
 
+## Read a run
+
+`GET /v1/redistillation-runs/{run_id}` reads the persisted result and does not
+call the LLM. Supply `tenant_id`, `user_id`, and `agent_id` as query parameters.
+Pass repeated `namespace` query parameters when the run used a non-default
+partition. A missing run or a partition mismatch returns `404`. A run that
+persisted as `running` before a process interruption is returned as-is and is
+not automatically resumed.
+
+```bash
+curl 'http://localhost:8210/v1/redistillation-runs/35b027b1-d8b8-4b28-bc15-b5f398af3b36?tenant_id=acme&user_id=user-42&agent_id=demo-agent'
+```
+
 ## Behavior
 
 ### Data Source

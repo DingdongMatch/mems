@@ -112,6 +112,17 @@ curl -X POST http://localhost:8210/v1/redistillation-runs \
 | `skipped` | number | 跳过的记录数（已用当前模型处理过，或记录缺少 `content`） |
 | `message` | string | 结果摘要或错误信息 |
 
+## 读取运行
+
+`GET /v1/redistillation-runs/{run_id}` 读取已持久化结果，不会调用 LLM。
+查询参数必须提供 `tenant_id`、`user_id` 和 `agent_id`。运行使用非默认分区时，
+还需重复传入 `namespace` 查询参数。运行不存在或分区不匹配返回 `404`。
+若进程中断前最后持久化状态为 `running`，接口会原样返回，不会自动恢复运行。
+
+```bash
+curl 'http://localhost:8210/v1/redistillation-runs/35b027b1-d8b8-4b28-bc15-b5f398af3b36?tenant_id=acme&user_id=user-42&agent_id=demo-agent'
+```
+
 ## 行为说明
 
 ### 数据来源
