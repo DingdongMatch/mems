@@ -11,7 +11,7 @@ from mems.domain.identity import MemoryIdentity
 from mems.domain.ports import Clock, EmbeddingPort, EpisodicRepository, KnowledgeRepository, LexicalSearchPort, VectorStorePort, WorkingMemoryStore
 from mems.domain.services.ranking import ScoredMemory
 from mems.domain.services.knowledge_vectors import l2_record_key
-from mems.domain.services.retrieval import Document, SOURCES, SOURCE_MODES, lexical_rank, rank_hybrid, select_results
+from mems.domain.services.retrieval import Document, SOURCES, lexical_rank, rank_hybrid, select_results
 
 logger = logging.getLogger(__name__)
 L2_RECORD_TYPES = {"profile", "fact", "event", "summary"}
@@ -37,12 +37,12 @@ class SearchMemoryService:
         self, store: WorkingMemoryStore, episodic: EpisodicRepository,
         knowledge: KnowledgeRepository, vector: VectorStorePort, embedding: EmbeddingPort,
         clock: Clock, l0_recall_max_snapshots: int, lexical: LexicalSearchPort,
-        mode: str = "source_hybrid", candidate_k: int = 64, rrf_constant: int = 10,
+        candidate_k: int = 64, rrf_constant: int = 10,
         max_context_chars: int = 32000,
     ) -> None:
         self._store, self._vector, self._embedding = store, vector, embedding
         self._lexical = lexical
-        self._mode, self._candidate_k, self._constant = mode, candidate_k, rrf_constant
+        self._candidate_k, self._constant = candidate_k, rrf_constant
         self._max_chars, self._l0_limit = max_context_chars, l0_recall_max_snapshots
 
     async def _vectors(self, identity: MemoryIdentity, query_vector: list[float], kind: str, limit: int) -> list[tuple[Document, float]]:
@@ -139,10 +139,9 @@ class SearchMemoryService:
             raise ValueError("Invalid context budget")
         limit = max(self._candidate_k, command.top_k)
         l1b, _ = self._lexical.search(identity, command.query, "l1", limit)
-        mixed = self._mode != "l1_hybrid"
         l2b, entities = self._lexical.search(
-            identity, command.query, "l2", limit, discount_entities=self._mode in SOURCE_MODES,
-        ) if mixed else ([], [])
+            identity, command.query, "l2", limit, discount_entities=True,
+        )
         query_vector: list[float] = []
         try:
             embeddings = await self._embedding.embed([command.query])
@@ -153,22 +152,19 @@ class SearchMemoryService:
         l1v: list[tuple[Document, float]] = []
         l2v: list[tuple[Document, float]] = []
         if query_vector:
-            if mixed:
-                l1v, l2v = await asyncio.gather(
-                    self._vectors(identity, query_vector, "l1", limit),
-                    self._vectors(identity, query_vector, "l2", limit),
-                )
-            else:
-                l1v = await self._vectors(identity, query_vector, "l1", limit)
-        hot = await self._hot(identity, command.query, limit) if mixed else []
+            l1v, l2v = await asyncio.gather(
+                self._vectors(identity, query_vector, "l1", limit),
+                self._vectors(identity, query_vector, "l2", limit),
+            )
+        hot = await self._hot(identity, command.query, limit)
         ranked = rank_hybrid(l1v, l1b, l2b, l2v, entities, hot,
-            mode=self._mode, candidate_k=limit, constant=self._constant, top_k=command.top_k,
+            candidate_k=limit, constant=self._constant, top_k=command.top_k,
             query=command.query, max_chars=budget)
-        selected, skipped = select_results(ranked, command.top_k, budget, mixed)
+        selected, skipped = select_results(ranked, command.top_k, budget, True)
         items = [ScoredMemory(source=SOURCES.get(doc.kind, "l0_hot"), content=doc.content,
             score=score, created_at=doc.created_at, source_l1_ids=sorted(doc.source_ids),
             session_id=doc.session_id, tenant_id=identity.tenant_id, user_id=identity.user_id) for doc, score in selected]
         logger.info("Search completed", extra={"event": "memory.search.completed",
-            "retrieval_mode": self._mode, "channel_counts": [len(x) for x in (l1v, l1b, l2b, l2v, entities, hot)],
+            "retrieval_mode": "fixed_hybrid", "channel_counts": [len(x) for x in (l1v, l1b, l2b, l2v, entities, hot)],
             "budget_skips": skipped, "elapsed_ms": (time.perf_counter() - started) * 1000})
         return SearchResult(query=command.query, items=items, total=len(items))

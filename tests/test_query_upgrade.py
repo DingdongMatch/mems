@@ -47,7 +47,6 @@ def test_hot_only_and_exact_text_dedup(test_app):
 def test_l1_only_budget_and_api_bounds(test_app, monkeypatch):
     app, engine, store, _ = test_app
     identity = MemoryIdentity(agent_id="budget")
-    monkeypatch.setattr(settings, "QUERY_RETRIEVAL_MODE", "l1_hybrid")
     monkeypatch.setattr(settings, "QUERY_MAX_CONTEXT_CHARS", 6)
     with Session(engine) as session:
         seed(session, identity, "rust rust long")
@@ -173,7 +172,7 @@ def test_l2_mutations_and_source_merge_rollback(test_app):
     assert verify(engine)["ok"]
 
 
-def test_source_mode_uses_hydrated_provenance_and_preserves_control(test_app, monkeypatch):
+def test_production_mode_uses_hydrated_provenance_and_keeps_l2_direct(test_app):
     from mems.infrastructure.external.vector_payload import l2_payload
     from mems.infrastructure.persistence.models import MemsL2Summary
 
@@ -195,14 +194,11 @@ def test_source_mode_uses_hydrated_provenance_and_preserves_control(test_app, mo
         session.commit()
     request = {'agent_id': ident.agent_id, 'query': 'shared', 'top_k': 1}
     with TestClient(app) as client:
-        for mode, expected in [('hybrid', 'shared alpha'), ('source_hybrid', 'shared beta'),
-                               ('l1_hybrid', 'shared alpha')]:
-            monkeypatch.setattr(settings, 'QUERY_RETRIEVAL_MODE', mode)
-            result = client.post('/v1/memories/search', json=request).json()['results']
-            assert [item['content'] for item in result] == [expected]
+        result = client.post('/v1/memories/search', json=request).json()['results']
+        assert [item['content'] for item in result] == ['shared beta']
 
 
-def test_subject_mode_hydrates_named_events_in_both_lexical_backends(test_app, monkeypatch):
+def test_production_mode_hydrates_named_events_in_both_lexical_backends(test_app, monkeypatch):
     app, engine, _, _ = test_app
     identity = MemoryIdentity(agent_id='subject-guard')
     with Session(engine) as session:
@@ -216,14 +212,8 @@ def test_subject_mode_hydrates_named_events_in_both_lexical_backends(test_app, m
     with TestClient(app) as client:
         for backend in ['indexed', 'scan']:
             monkeypatch.setattr(settings, 'QUERY_LEXICAL_BACKEND', backend)
-            scores = {}
-            for mode in ['source_hybrid', 'protected_hybrid', 'subject_hybrid']:
-                monkeypatch.setattr(settings, 'QUERY_RETRIEVAL_MODE', mode)
-                response = client.post('/v1/memories/search', json={
-                    'agent_id':identity.agent_id, 'query':'Ann visited Rome', 'top_k':2})
-                assert response.status_code == 200
-                items = response.json()['results']
-                assert len(items)==2 and 'subject: Ann' in items[0]['content']
-                scores[mode] = items[1]['score']
-            assert scores['protected_hybrid'] == scores['source_hybrid']
-            assert scores['subject_hybrid'] == scores['protected_hybrid'] * .5
+            response = client.post('/v1/memories/search', json={
+                'agent_id':identity.agent_id, 'query':'Ann visited Rome', 'top_k':2})
+            assert response.status_code == 200
+            items = response.json()['results']
+            assert len(items)==2 and 'subject: Ann' in items[0]['content']

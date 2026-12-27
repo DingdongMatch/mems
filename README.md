@@ -10,6 +10,8 @@ Mems stores memories, recalls relevant evidence, and distills source material in
 
 **Status: experimental development; no official release.** APIs, configuration, and database schemas may change. Development data is disposable: use a clean database when the schema changes. There are no database upgrade, migration, or historical backfill scripts. The package version identifies development builds, not a stable release.
 
+**Alpha deployment boundary:** the public memory APIs do not provide built-in authentication or authorization. Do not expose them directly to untrusted networks. Put them behind an authenticated gateway and authorize identity and namespace values in the calling application. Console access-token settings protect only the console. The documented setup targets local, single-node experiments; production operations and multi-replica behavior have not been validated.
+
 [中文](README_zh.md) · [Documentation](https://dingdongmatch.github.io/mems/)
 
 ## How it works
@@ -23,7 +25,7 @@ Mems stores memories, recalls relevant evidence, and distills source material in
 
 A write commits L1 and its Outbox events in one transaction, then attempts the L0 cache update. A worker synchronizes vectors, distills knowledge when enabled, and archives older records. Recall combines L0/L1/L2 candidates using lexical and vector retrieval. SQL is the authority for persistent records.
 
-The default `QUERY_RETRIEVAL_MODE=source_hybrid` uses L2 vector matches to rerank the L1 originals they cite and still returns knowledge directly. Try `protected_hybrid` to supplement one missing L2 source match, or `subject_hybrid` to also discount conflicting named subjects. Set `hybrid` for the original ranking or `l1_hybrid` for L1 only, then restart the API. All modes use the same search request and data.
+Recall uses one fixed hybrid ranking: L2 vector matches support their L1 sources; a useful L2 result can be protected from omission; and clearly conflicting named subjects are discounted. L0/L1/L2 lexical and vector candidates remain in the same exact identity partition. LoCoMo regression selected this algorithm over the prior source-only hybrid, but is not independent evidence of universal optimality.
 
 Tenant, user, agent, and optional namespace paths select an exact memory partition. The caller must authorize that identity and business context before calling Mems.
 
@@ -119,7 +121,7 @@ npm --prefix docs ci
 npm --prefix docs run build
 ```
 
-SQL tests require a dedicated PostgreSQL database ending in `_test`. Redis, Qdrant, embedding, and LLM use fakes. These tests verify behavior, isolation, and transactions; they do not establish real-model extraction quality or production performance. No reproducible public benchmark is currently published.
+SQL tests require a dedicated PostgreSQL database ending in `_test`. Redis, Qdrant, embedding, and LLM use fakes. These tests verify behavior, isolation, and transactions; they do not establish real-model extraction quality or production performance. A full OmniMemEval LoCoMo User Memory run completed all 1,540 questions with a 70.97% LLM-as-Judge score. Single-hop QA scored 90.73%, while temporal reasoning scored 32.09%. This result applies only to the tested model and configuration and is not a quality or performance guarantee. See [benchmark results and limits](docs/src/quality/benchmarks.md).
 
 Start with [Quick Start](docs/src/quick-start.md), then [Integration](docs/src/integration/overview.md) and the API guides. Internal design and draft protocol ideas live under the documentation site's design section.
 

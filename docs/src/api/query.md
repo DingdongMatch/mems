@@ -182,20 +182,31 @@ never truncates text; an empty result is valid. `total` is the actual count afte
 deduplication and budget selection. Characters and UTF-8 bytes are not model
 tokens. Scores are ranking signals, not probabilities or factual correctness.
 
-### Server modes and PostgreSQL lexical index
+### Fixed ranking and PostgreSQL lexical index
 
-`QUERY_RETRIEVAL_MODE=source_hybrid` enables three adjustments to the base ranking.
+Mems exposes one production ranking; it is not runtime-configurable. After L2
+lexical, vector, and entity fusion, the L2 pool is fused with L1 vector, L1 BM25,
+and L0 candidates. The production ranking applies these safeguards:
 
 1. Before limiting the entity route, count documents matching each complete entity in the exact L2 partition. Each match contributes `1 / sqrt(df)` divided by the number of entities on that document. Their sum determines both entity rank and the weight of that route's internal RRF vote.
 2. A vector match at one-based L2 rank `r` gives each of its `n` distinct SQL sources `1 / ((QUERY_RRF_CONSTANT + r) * n)`. Each existing L1 candidate gets its strongest such vote. Empty source lists give no vote. This adds no model calls or lookups for missing sources.
-3. The first L2 BM25 match in the fused pool gains `1 / (QUERY_RRF_CONSTANT + 1)` if it has no sources or its sources are not fully covered by L1 in the provisional top_k. Selection still applies overlap, deduplication and the whole-record budget. No slot is reserved.
+3. The first L2 BM25 match gains `1 / (QUERY_RRF_CONSTANT + 1)` if it has no
+   sources or its sources are not fully covered by L1 in the provisional top_k.
+4. Provisional whole-record selection checks only the first two fused L2 matches.
+   The first unselected result that fits the actual budget, is not a duplicate,
+   and adds a source in its partition gains one supplemental vote. No slot is
+   reserved.
+5. If the query completely matches exactly one explicit named subject in the
+   scoped L2 candidates, other named subjects receive half their direct score
+   (including any lexical bonus) and cannot receive the supplemental vote. L1
+   source votes remain intact. Speakers, fact objects, summaries, owner and
+   unknown records do not supply subjects; names alone do not establish event
+   roles. Ambiguous or absent matches leave scores unchanged.
 
-Two additional server modes build on `source_hybrid`.
-
-- `protected_hybrid` runs provisional selection with the request's actual context budget, overlap and deduplication rules. It considers only the first two matches in the internal L2 fusion. The first unselected match whose text fits the total budget, differs from the selected text and adds a source in its partition gains one extra `1 / (QUERY_RRF_CONSTANT + 1)` vote. Selection runs again with the same limits. This does not guarantee a slot.
-- `subject_hybrid` also checks complete names from the scoped L2 candidates before provisional selection. If exactly one explicit named subject matches the query, other named subjects receive half their direct score, including any lexical bonus, and cannot receive the supplemental vote. This leaves L1 source votes intact. Only named profiles, facts and events supply subjects. Speakers, fact objects, summaries, owner and unknown records supply no such signal. Names alone cannot establish event roles. Ambiguous or absent matches leave scores unchanged.
-
-Use `hybrid` for the original unweighted hierarchical RRF without those adjustments, or `l1_hybrid` for L1 vector and BM25 alone. Restart the API to change modes. Neither the request nor stored data changes.
+These safeguards are one fixed algorithm, not selectable server modes. The API
+request and stored data are unchanged. LoCoMo regression favored this algorithm
+over the previous source-only hybrid; the dataset was used during tuning, so this
+does not establish universal optimality.
 
 `QUERY_LEXICAL_BACKEND=indexed` uses a transactional derived projection
 and native GIN arrays. Incomplete or version-mismatched indexes explicitly fall

@@ -178,7 +178,6 @@ def get_search_service(
         clock=clock,
         l0_recall_max_snapshots=settings.L0_RECALL_MAX_SNAPSHOTS,
         lexical=SqlLexicalRepository(session, settings.QUERY_LEXICAL_BACKEND),
-        mode=settings.QUERY_RETRIEVAL_MODE,
         candidate_k=settings.QUERY_CANDIDATE_K,
         rrf_constant=settings.QUERY_RRF_CONSTANT,
         max_context_chars=settings.QUERY_MAX_CONTEXT_CHARS,

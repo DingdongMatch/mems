@@ -11,8 +11,6 @@ import re
 from typing import Any, Iterable, Mapping, Sequence
 import unicodedata
 
-PROTECTED_MODES = frozenset({"protected_hybrid", "subject_hybrid"})
-SOURCE_MODES = PROTECTED_MODES | {"source_hybrid"}
 TOKENIZER_VERSION = "ascii-cjk-bigram-subject-v2"
 FIELDS = {
     "l1": ("content",),
@@ -278,23 +276,16 @@ def rank_hybrid(
     l1_vector: Sequence[tuple[Document, float]], l1_bm25: Sequence[tuple[Document, float]],
     l2_bm25: Sequence[tuple[Document, float]] = (), l2_vector: Sequence[tuple[Document, float]] = (),
     entities: Sequence[tuple[Document, float]] = (), l0: Sequence[tuple[Document, float]] = (),
-    *, mode: str = "hybrid", candidate_k: int = 64, constant: int = 10, top_k: int = 5,
+    *, candidate_k: int = 64, constant: int = 10, top_k: int = 5,
     query: str = "", max_chars: int = 32000,
 ) -> list[tuple[Document, float]]:
     routes = [l1_vector[:candidate_k], l1_bm25[:candidate_k]]
-    if mode == "l1_hybrid":
-        return rrf(routes, constant)
-    if mode != "hybrid" and mode not in SOURCE_MODES:
-        raise ValueError("Unknown retrieval mode")
     lexical, vectors = l2_bm25[:candidate_k], l2_vector[:candidate_k]
     knowledge = rrf(
         [lexical, vectors, entities[:candidate_k]], constant,
-        weighted_route=2 if mode in SOURCE_MODES else None,
+        weighted_route=2,
     )[:candidate_k]
     ranked = rrf([*routes, knowledge, l0[:candidate_k]], constant)
-    if mode == "hybrid":
-        return ranked
-
     votes = source_support(vectors, constant)
     boosted = [
         (doc, score + votes.get((doc.scope, int(doc.record_id)), 0.0) if doc.kind == "l1" else score)
@@ -311,17 +302,14 @@ def rank_hybrid(
             boosted = [(doc, score + 1 / (constant + 1) if doc.key == lead.key else score)
                        for doc, score in boosted]
             boosted.sort(key=lambda x: (-x[1], x[0].kind == "l0", x[0].key))
-    if mode in PROTECTED_MODES and knowledge:
-        conflicts = set[str]()
-        if mode == "subject_hybrid":
-            conflicts = _subject_conflicts(query, [lexical, vectors, entities[:candidate_k]])
-            # Discount the complete direct score, including any lead BM25 vote. Keep L1 support.
-            boosted = [(doc, score * .5 if doc.key in conflicts else score) for doc, score in boosted]
-        extra = _supplement_key(boosted, knowledge, conflicts, top_k, max_chars)
-        if extra is not None:
-            boosted = [(doc, score + 1 / (constant + 1) if doc.key == extra else score)
-                       for doc, score in boosted]
-        boosted.sort(key=lambda x: (-x[1], x[0].kind == "l0", x[0].key))
+    conflicts = _subject_conflicts(query, [lexical, vectors, entities[:candidate_k]])
+    # Discount the complete direct score, including any lead BM25 vote. Keep L1 support.
+    boosted = [(doc, score * .5 if doc.key in conflicts else score) for doc, score in boosted]
+    extra = _supplement_key(boosted, knowledge, conflicts, top_k, max_chars)
+    if extra is not None:
+        boosted = [(doc, score + 1 / (constant + 1) if doc.key == extra else score)
+                   for doc, score in boosted]
+    boosted.sort(key=lambda x: (-x[1], x[0].kind == "l0", x[0].key))
     return boosted
 
 

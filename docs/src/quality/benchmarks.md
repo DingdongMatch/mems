@@ -1,6 +1,28 @@
 # Evaluation and Test Limits
 
-Mems is experimental. No reproducible public retrieval or real-model quality benchmark is currently published. Earlier local measurements apply only to their specific data and configuration; they are not current performance guarantees.
+Mems is experimental. The result below is a published run record for one configuration, not a general quality or performance guarantee. It does not validate production operations, multi-replica behavior, or model-independent quality.
+
+## OmniMemEval LoCoMo User Memory
+
+On December 27, 2026, Mems completed the full LoCoMo User Memory set through OmniMemEval. All 1,540 questions completed search, answer, and evaluation without failed or skipped records.
+
+| Category | LLM-as-Judge | Questions |
+| --- | ---: | ---: |
+| Single-hop | 90.73% | 841 |
+| Multi-hop | 58.51% | 282 |
+| Open-domain | 64.58% | 96 |
+| Temporal reasoning | 32.09% | 321 |
+| Overall | 70.97% | 1,540 |
+
+Additional answer metrics were F1 33.84%, ROUGE-1 38.02%, ROUGE-2 22.16%, ROUGE-L 36.33%, BLEU-1 24.84%, BLEU-4 11.07%, and METEOR 40.35%. BERTScore and semantic similarity were not reported. Mean search latency was 288.7 ms, with P95 at 389.9 ms. Mean write latency was 54.3 ms, with P95 at 92.2 ms.
+
+The run used top-k 20 and `deepseek-v4.1-flash` for both answer generation and judging. Because the same model produced and judged answers, the score is model- and prompt-dependent. There was one judge run, so the reported zero standard deviation is not a repeatability estimate. The benchmark checkout also contained local Mems adapter and judge-parser changes. Treat the result as an initial Alpha baseline, not as a directly comparable leaderboard result without matching the full setup.
+
+The experiment report lists mean answer context tokens as 15,219, while the detailed grades file aggregates to about 14,491. This reporting discrepancy should be resolved before using context size as a precise comparison metric.
+
+The category split points to strong direct fact answering and weaker temporal reasoning. A review of failed temporal examples found answers that retained relative phrases such as “yesterday” or “next month” when the gold answer expected a calendar date or month. This is an error pattern in sampled answers, not a confirmed root cause. Multi-hop answers also leave room for improvement. Inspect retrieved evidence alongside each answer to separate retrieval misses from answer synthesis errors.
+
+The detailed local run artifacts are under `benchmark_reports/OmniMemEval/results/locomo/mems-omnimemeval_full_20261227/` in the development workspace. They include the experiment report, per-question answers, judge outputs, and search contexts. Search contexts contain benchmark source text and should be handled as dataset material.
 
 ## Automated coverage
 

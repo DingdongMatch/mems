@@ -10,14 +10,51 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from mems.domain.services.retrieval import (
-    SOURCE_MODES,
     Document,
+    _subject_conflicts,
+    _supplement_key,
     normalize_entity,
-    rank_hybrid,
+    rrf,
     select_results,
+    source_support,
 )
 
 KINDS = frozenset({"summaries", "facts", "events", "profiles"})
+OFFLINE_MODES = frozenset({"source_hybrid", "protected_hybrid", "subject_hybrid"})
+
+
+def _rank_offline(
+    l1_vector, l1_bm25, l2_bm25, l2_vector, entities, *, mode, query,
+    candidate_k, constant, top_k, budget,
+):
+    """Reproduce historical variants for frozen-candidate analysis only."""
+    routes = [l1_vector[:candidate_k], l1_bm25[:candidate_k]]
+    lexical, vectors = l2_bm25[:candidate_k], l2_vector[:candidate_k]
+    knowledge = rrf([lexical, vectors, entities[:candidate_k]], constant, weighted_route=2)[:candidate_k]
+    ranked = rrf([*routes, knowledge], constant)
+    votes = source_support(vectors, constant)
+    ranked = [
+        (doc, score + votes.get((doc.scope, int(doc.record_id)), 0.0) if doc.kind == "l1" else score)
+        for doc, score in ranked
+    ]
+    ranked.sort(key=lambda x: (-x[1], x[0].key))
+    if lexical:
+        lead = lexical[0][0]
+        covered = {sid for doc, _ in ranked[:top_k] if doc.kind == "l1" and doc.scope == lead.scope
+                   for sid in doc.source_ids}
+        if not lead.source_ids or not lead.source_ids <= covered:
+            ranked = [(doc, score + 1 / (constant + 1) if doc.key == lead.key else score)
+                      for doc, score in ranked]
+    conflicts = set()
+    if mode == "subject_hybrid":
+        conflicts = _subject_conflicts(query, [lexical, vectors, entities[:candidate_k]])
+        ranked = [(doc, score * .5 if doc.key in conflicts else score) for doc, score in ranked]
+    if mode != "source_hybrid":
+        extra = _supplement_key(ranked, knowledge, conflicts, top_k, budget)
+        if extra is not None:
+            ranked = [(doc, score + 1 / (constant + 1) if doc.key == extra else score)
+                      for doc, score in ranked]
+    return sorted(ranked, key=lambda x: (-x[1], x[0].key))
 
 
 def evaluate(
@@ -30,7 +67,7 @@ def evaluate(
     mode: str = "source_hybrid",
 ) -> dict:
     """Remove types from all three L2 routes, keeping the original pool and entity weights."""
-    if mode not in SOURCE_MODES:
+    if mode not in OFFLINE_MODES:
         raise ValueError("Expected a source-based retrieval mode")
     if min(top_k, candidate_k, constant, budget) < 1:
         raise ValueError("All retrieval parameters must be positive")
@@ -102,15 +139,15 @@ def evaluate(
         limit = max(candidate_k, top_k)
         for name, kinds in variants.items():
             filtered = [[(d, w) for d, w in channel[:limit] if d.kind in kinds] for channel in l2]
-            ranked = rank_hybrid(
+            ranked = _rank_offline(
                 *l1,
                 *filtered,
                 mode=mode,
                 query=query,
-                max_chars=budget,
                 candidate_k=limit,
                 constant=constant,
                 top_k=top_k,
+                budget=budget,
             )
             selected, _ = select_results(ranked, top_k, budget, True)
             hits = set()
@@ -154,7 +191,7 @@ def evaluate(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, help="Frozen JSONL or JSONL.gz, one question per line")
-    parser.add_argument("--mode", choices=sorted(SOURCE_MODES), default="source_hybrid")
+    parser.add_argument("--mode", choices=sorted(OFFLINE_MODES), default="source_hybrid")
     parser.add_argument("--top-k", type=int, default=8)
     parser.add_argument("--candidate-k", type=int, default=64)
     parser.add_argument("--constant", type=int, default=10)
